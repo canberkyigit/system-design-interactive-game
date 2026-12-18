@@ -191,7 +191,7 @@ async function route() {
     $('#view-atolye').hidden = false; window.scrollTo(0, 0); FX.enterView($('#view-atolye'));
     try { const { renderAtolye } = await import('./atolye.js'); atlCleanup = renderAtolye($('#view-atolye')); }
     catch (e) { console.error(e); $('#view-atolye').innerHTML = '<div class="lvl-body"><p>Atölye yüklenemedi.</p></div>'; }
-    document.title = 'Serbest atölye · Ölçek Ustası';
+    document.title = 'Serbest atölye · System Design Interactive Game';
     return;
   }
   if (m && +m[1] >= 1 && +m[1] <= 16) {
@@ -202,12 +202,12 @@ async function route() {
     levelCleanup = await renderLevel($('#view-level'), id, m[2] || 'yol');
     if (prevRoute !== 'L' + id) FX.enterView($('#view-level'));
     prevRoute = 'L' + id;
-    document.title = `Seviye ${id}: ${LEVELS[id - 1].t} · Ölçek Ustası`;
+    document.title = `Seviye ${id}: ${LEVELS[id - 1].t} · System Design Interactive Game`;
   } else {
     $('#view-level').hidden = true; $('#view-level').innerHTML = ''; $('#view-map').hidden = false;
     if (prevRoute !== 'map') { if (prevRoute) window.scrollTo(0, 0); FX.enterView($('#view-map')); }
     prevRoute = 'map';
-    document.title = 'Ölçek Ustası';
+    document.title = 'System Design Interactive Game';
     drawActs();
     await ensureMap();
     if (map) { map.refresh(); map.start(); }

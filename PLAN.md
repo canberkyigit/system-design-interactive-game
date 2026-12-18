@@ -1,4 +1,4 @@
-# Ölçek Ustası — Plan
+# System Design Interactive Game — Plan
 
 Kitabın 16 bölümünü, seviye seviye ilerlenen Türkçe ve etkileşimli bir oyuna dönüştürme planı. Kitap kümülatif ilerlediği için oyun da öyle ilerler: bir adanın sınavını geçmeden sonrakine köprü kurulmaz.
 

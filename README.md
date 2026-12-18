@@ -1,4 +1,4 @@
-# Ölçek Ustası
+# System Design Interactive Game
 
 Sistem tasarımını seviye seviye öğreten, Türkçe ve oyunlaştırılmış bir web sitesi.
 Müfredat, "System Design Interview" kitabının 16 bölümünü takip eder; anlatım tamamen kendi cümlelerimizle yazılmıştır, örnekler ve şirket adları kurgudur.
