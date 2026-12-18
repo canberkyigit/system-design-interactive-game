@@ -1,0 +1,174 @@
+/* fx-atolye: Mimari atölyesi için hareket ve cila. Yalnızca transform/opacity (SVG içinde stroke-dashoffset) canlandırılır. */
+
+/* ---------- araç çubuğu ---------- */
+.atl-mode{display:inline-flex;align-items:center;gap:7px}
+.atl-mi{width:16px;height:16px;flex:none}
+.atl-mode[aria-pressed=true] .atl-mi{animation:atl-mi .5s cubic-bezier(.3,1.6,.5,1)}
+@keyframes atl-mi{0%{transform:scale(.6) rotate(-20deg)}100%{transform:none}}
+.atl-tools button[aria-pressed=true]{box-shadow:0 6px 16px #ff6b4a40,inset 0 -2px 0 #0002}
+#atl-hint.atl-swap{animation:atl-hint .4s cubic-bezier(.2,.8,.3,1) both}
+@keyframes atl-hint{from{opacity:0;transform:translateY(-5px)}to{opacity:1;transform:none}}
+
+/* ---------- palet ---------- */
+.atl-palw{position:relative}
+.atl-palw::after{content:"";position:absolute;right:0;top:0;bottom:8px;width:34px;pointer-events:none;background:linear-gradient(90deg,#062a2f00,#062a2f)}
+.atl-pal{padding-top:5px;margin-top:-5px;padding-right:26px}
+.atl-pal button{position:relative;transition:transform .28s cubic-bezier(.3,1.5,.5,1),background .2s}
+.atl-pal button::before{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;opacity:0;transition:opacity .25s;
+  box-shadow:inset 0 0 0 1.5px var(--kc,#ff6b4a),inset 0 -22px 26px -22px var(--kc,#ff6b4a)}
+@media (hover:hover){
+  .atl-pal button:hover{transform:translateY(-3px);border-color:transparent}
+  .atl-pal button:hover::before{opacity:1}
+  .atl-pal button:hover .atl-pi{animation:atl-wiggle .6s ease-in-out}
+}
+.atl-pal button:focus-visible::before{opacity:1}
+.atl-pal button:active{transform:translateY(0) scale(.96)}
+@keyframes atl-wiggle{0%,100%{transform:none}25%{transform:rotate(-12deg) scale(1.1)}55%{transform:rotate(9deg) scale(1.1)}80%{transform:rotate(-4deg)}}
+.atl-fly{position:fixed;z-index:61;pointer-events:none;overflow:visible}
+
+/* ---------- tuval ---------- */
+.atl-board{position:relative;box-shadow:inset 0 1px 0 #ffffff0d,0 18px 44px #0005}
+.atl-board svg.m-link{cursor:crosshair}
+.atl-glow.a{animation:atl-drift-a 24s ease-in-out infinite alternate}
+.atl-glow.b{animation:atl-drift-b 30s ease-in-out infinite alternate}
+@keyframes atl-drift-a{from{transform:translate(0,0)}to{transform:translate(120px,70px)}}
+@keyframes atl-drift-b{from{transform:translate(0,0)}to{transform:translate(-140px,-60px)}}
+.atl-spot{pointer-events:none;transition:opacity .4s}
+.atl-pk,.atl-tmp,.atl-fxg,.atl-bg{pointer-events:none}
+
+/* bağlantılar */
+.atl-el.atl-a-draw{stroke-dasharray:100;animation-name:atl-draw;animation-fill-mode:both;animation-timing-function:cubic-bezier(.3,.7,.3,1)}
+@keyframes atl-draw{from{stroke-dashoffset:100}to{stroke-dashoffset:0}}
+.atl-e.hot .atl-eg{animation:atl-breathe 1.4s ease-in-out infinite}
+
+/* lastik çizgi (bağlama modu) */
+.atl-band{stroke:#ff6b4a;stroke-width:2.6;stroke-linecap:round;stroke-dasharray:8 7;animation:atl-march-b .55s linear infinite}
+.atl-band-dot{fill:#ff6b4a}
+.atl-tmp.ok .atl-band{stroke:#3cc6b4;stroke-dasharray:none}
+.atl-tmp.ok .atl-band-dot{fill:#3cc6b4}
+.atl-tmp.bad .atl-band,.atl-tmp.bad .atl-band-dot{stroke:#ff5d73;fill:#ff5d73}
+@keyframes atl-march-b{to{stroke-dashoffset:-15}}
+
+/* düğümler: g[data-id] > .atl-nb (giriş/arıza) > .atl-nh (üzerine gelme/sürükleme) > .atl-ni (titreme) */
+.atl-node{outline:none}
+.atl-nh{transition:transform .28s cubic-bezier(.3,1.5,.5,1),opacity .2s}
+.atl-shadow{transition:opacity .25s}
+@media (hover:hover){
+  .atl-node:hover .atl-nh{transform:translateY(-3px)}
+  .atl-node:hover .atl-shadow{opacity:.45}
+}
+.atl-node.press .atl-nh{transform:scale(.96)}
+.atl-node.drag .atl-nh{transform:translateY(-6px) scale(1.04);transition-duration:.18s}
+.atl-node.drag .atl-shadow{opacity:.55}
+.atl-node.dim .atl-nh{opacity:.38}
+.atl-node:focus-visible .atl-body{stroke:var(--gold);stroke-width:3.5}
+.m-link .atl-node:not(.sel):hover .atl-body{stroke:#3cc6b4}
+.m-kill .atl-node:not(.dead):hover .atl-body{stroke:#ff5d73}
+.m-del .atl-node:hover .atl-body{stroke:#ff5d73;stroke-dasharray:5 4}
+
+.atl-nb.atl-a-pop{animation-name:atl-pop;animation-fill-mode:both;animation-timing-function:ease-out}
+@keyframes atl-pop{0%{transform:scale(.2);opacity:0}50%{transform:scale(1.1);opacity:1}72%{transform:scale(.96)}88%{transform:scale(1.02)}100%{transform:none;opacity:1}}
+.atl-nb.atl-a-hit{animation-name:atl-hit;animation-fill-mode:both;animation-timing-function:ease-out}
+@keyframes atl-hit{0%{transform:none}12%{transform:translate(-7px,1px) scale(.93)}28%{transform:translate(6px,-1px) scale(.95)}44%{transform:translate(-4px,0) scale(.97)}62%{transform:translate(2px,0)}100%{transform:none}}
+.atl-nb.atl-a-revive{animation-name:atl-revive;animation-fill-mode:both;animation-timing-function:cubic-bezier(.3,1.4,.5,1)}
+@keyframes atl-revive{0%{transform:scale(.9);opacity:.5}55%{transform:scale(1.07);opacity:1}100%{transform:none;opacity:1}}
+.atl-nb.atl-a-no{animation-name:atl-no;animation-fill-mode:both;animation-timing-function:ease-out}
+@keyframes atl-no{0%,100%{transform:none}20%{transform:translateX(-7px)}40%{transform:translateX(6px)}60%{transform:translateX(-4px)}80%{transform:translateX(2px)}}
+
+/* aşırı yük: kırmızı nabız + ara sıra hafif titreme */
+.atl-hotring{animation:atl-hot 1.4s ease-in-out infinite}
+@keyframes atl-hot{0%,100%{opacity:.12}50%{opacity:.55}}
+.atl-node.hot .atl-ni{animation:atl-tremble 2.6s linear infinite}
+@keyframes atl-tremble{0%,86%,100%{transform:none}88%{transform:translate(-1.5px,.5px)}90%{transform:translate(1.5px,-.5px)}92%{transform:translate(-1px,0)}94%{transform:translate(1px,.5px)}96%{transform:none}}
+@keyframes atl-breathe{0%,100%{opacity:.08}50%{opacity:.26}}
+
+/* SPOF: kesikli çerçeve yavaşça döner (yürüyen çizgi) */
+.atl-spof{animation:atl-march-s 1.6s linear infinite}
+@keyframes atl-march-s{to{stroke-dashoffset:-20}}
+/* seçim halkası */
+.atl-selring{animation:atl-march-r 1.1s linear infinite}
+@keyframes atl-march-r{to{stroke-dashoffset:-32}}
+.atl-selglow{animation:atl-selglow 2.2s ease-in-out infinite}
+@keyframes atl-selglow{0%,100%{opacity:.1}50%{opacity:.28}}
+.atl-srcbody{animation:atl-march-src .9s linear infinite}
+@keyframes atl-march-src{to{stroke-dashoffset:-20}}
+/* geçerli bağlantı hedefi */
+.atl-tgtring{animation:atl-tgt 1.2s ease-in-out infinite}
+@keyframes atl-tgt{0%,100%{opacity:.15}50%{opacity:.6}}
+
+/* ---------- HUD ---------- */
+#atl-hud .stat{position:relative;overflow:hidden;isolation:isolate;padding-right:24px;background:linear-gradient(180deg,#124a51,#0d3b41)}
+#atl-hud .stat b{display:inline-block;position:relative}
+#atl-hud .stat b.tw{color:transparent!important}
+#atl-hud .stat b.tw::after{content:attr(data-v);position:absolute;left:0;top:0;white-space:nowrap;color:var(--ink)}
+#atl-hud .stat.bad b.tw::after{color:var(--bad)}
+#atl-hud .stat.good b.tw::after{color:var(--good)}
+.atl-fl{position:absolute;inset:0;z-index:-1;opacity:0;pointer-events:none}
+.atl-fl.f-good{background:radial-gradient(120% 140% at 50% 100%,#5ee6a8,#5ee6a800);animation:atl-flash 1s ease-out both}
+.atl-fl.f-bad{background:radial-gradient(120% 140% at 50% 100%,#ff5d73,#ff5d7300);animation:atl-flash 1s ease-out both}
+.atl-fl.f-neu{background:radial-gradient(120% 140% at 50% 100%,#3cc6b4,#3cc6b400);animation:atl-flash-n 1s ease-out both}
+@keyframes atl-flash{0%{opacity:0}15%{opacity:.42}100%{opacity:0}}
+@keyframes atl-flash-n{0%{opacity:0}15%{opacity:.22}100%{opacity:0}}
+.atl-ar{position:absolute;right:8px;top:6px;font:700 11px/1 var(--font);font-style:normal;opacity:0;pointer-events:none}
+.atl-ar.a-up::before{content:"▲"}
+.atl-ar.a-down::before{content:"▼"}
+.atl-ar.f-good{color:var(--good)} .atl-ar.f-bad{color:var(--bad)} .atl-ar.f-neu{color:var(--teal)}
+.atl-ar.a-up,.atl-ar.a-down{animation:atl-arrow 1.5s ease-out both}
+@keyframes atl-arrow{0%{opacity:0;transform:translateY(5px)}15%{opacity:1;transform:none}70%{opacity:1}100%{opacity:0;transform:translateY(-3px)}}
+
+/* ---------- seçim çubuğu ve bileşen kartı ---------- */
+.atl-sel{box-shadow:0 8px 22px #0005}
+.atl-sel.atl-a-slide{animation-name:atl-slide;animation-fill-mode:both;animation-timing-function:cubic-bezier(.2,.8,.3,1)}
+@keyframes atl-slide{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
+.atl-sel-ic{display:inline-grid;place-items:center;flex:none}
+.atl-sel-ic svg{width:26px;height:26px}
+.atl-sel>.atl-sel-ic{flex:0 0 auto}
+.atl-insp-h{display:flex;align-items:center;gap:10px}
+.atl-insp-h .atl-sel-ic{width:40px;height:40px;border-radius:12px;background:var(--deep);border:1px solid var(--line)}
+.atl-insp-h .atl-sel-ic svg{width:28px;height:28px}
+.atl-meter{grid-column:1/-1;display:block;height:6px;border-radius:9px;background:#ffffff14;overflow:hidden}
+.atl-meter i{display:block;height:100%;border-radius:inherit;transform-origin:left}
+
+/* ortak giriş (kademeli) */
+.atl-a-in{animation-name:atl-in;animation-fill-mode:both;animation-timing-function:cubic-bezier(.2,.8,.3,1)}
+@keyframes atl-in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+.warns li.atl-a-slide{animation-name:atl-slide-x;animation-fill-mode:both;animation-timing-function:cubic-bezier(.2,.8,.3,1)}
+@keyframes atl-slide-x{from{opacity:0;transform:translateX(-12px)}to{opacity:1;transform:none}}
+
+/* ---------- görevler ---------- */
+.atl-prog{height:7px;border-radius:9px;background:#ffffff14;overflow:hidden;margin:-4px 0 14px}
+.atl-prog i{display:block;height:100%;border-radius:inherit;transform-origin:left;background:linear-gradient(90deg,var(--teal),var(--good))}
+.atl-a-grow{animation-name:atl-grow;animation-fill-mode:both;animation-timing-function:cubic-bezier(.2,.8,.3,1)}
+@keyframes atl-grow{from{transform:scaleX(0)}}
+#atl-chal .chl button{transition:transform .25s cubic-bezier(.3,1.5,.5,1),background .2s}
+@media (hover:hover){#atl-chal .chl button:hover{transform:translateX(3px)}#atl-chal .chl button:hover .go{transform:translateX(2px)}}
+#atl-chal .chl button .go{flex:none;padding:4px 12px;border-radius:99px;border:1px solid var(--line);color:var(--coral2);font-size:14px;font-weight:600;transition:transform .25s}
+#atl-chal .chl button.done{border-color:#5ee6a855}
+#atl-chal .chl button .ok{flex:none;display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:#5ee6a81f;border:1px solid #5ee6a866}
+#atl-chal .chk li{position:relative}
+#atl-chal .chk li.ok{box-shadow:inset 3px 0 0 var(--good)}
+#atl-chal .chk li.no{box-shadow:inset 3px 0 0 #ff5d7399}
+#atl-chal .chk li.atl-a-okpop,.atl-spofsum.atl-a-okpop{animation-name:atl-okpop;animation-fill-mode:both;animation-timing-function:cubic-bezier(.3,1.6,.5,1)}
+@keyframes atl-okpop{0%{transform:scale(1)}40%{transform:scale(1.05)}100%{transform:none}}
+#atl-chal .chk li.atl-a-nopop,.atl-spofsum.atl-a-nopop{animation-name:atl-nopop;animation-fill-mode:both;animation-timing-function:ease-out}
+@keyframes atl-nopop{0%,100%{transform:none}25%{transform:translateX(-5px)}50%{transform:translateX(4px)}75%{transform:translateX(-2px)}}
+.atl-spofsum{transform-origin:left center}
+.atl-cr.bad{box-shadow:inset 3px 0 0 #ff5d73}
+.atl-cr.good{box-shadow:inset 3px 0 0 #5ee6a899}
+
+.winbanner.atl-win{display:flex;align-items:center;gap:12px;position:relative;overflow:hidden;isolation:isolate}
+.atl-win .atl-star{width:30px;height:30px;flex:none;animation:atl-star 3.2s ease-in-out infinite}
+@keyframes atl-star{0%,100%{transform:rotate(0) scale(1)}50%{transform:rotate(14deg) scale(1.08)}}
+.atl-win::after{content:"";position:absolute;top:0;bottom:0;left:0;width:45%;z-index:-1;pointer-events:none;background:linear-gradient(100deg,transparent,#ffffff24,transparent);transform:translateX(-130%);animation:atl-sheen 3.4s ease-in-out .4s infinite}
+@keyframes atl-sheen{0%,50%{transform:translateX(-130%)}100%{transform:translateX(330%)}}
+.atl-win.atl-a-win{animation-name:atl-win;animation-fill-mode:both;animation-timing-function:cubic-bezier(.3,1.5,.5,1)}
+@keyframes atl-win{0%{opacity:0;transform:scale(.7) translateY(10px)}60%{opacity:1;transform:scale(1.04)}100%{opacity:1;transform:none}}
+#atl-next.atl-a-nudge{animation-name:atl-nudge;animation-fill-mode:both;animation-timing-function:ease-in-out}
+@keyframes atl-nudge{0%,30%,60%,100%{transform:none}15%,45%{transform:scale(1.07)}}
+
+/* Animasyonları azalt: son durumlar görünür */
+html.reduce .atl-node .atl-nb,html.reduce .atl-a-in,html.reduce .atl-a-win,html.reduce .atl-a-slide{opacity:1!important;transform:none!important}
+html.reduce .atl-el{stroke-dashoffset:0!important}
+html.reduce .atl-ar{display:none}
+/* Seviye başlığının ızgara düzeni atölyeye uygulanmasın */
+#view-atolye .lvl-head{display:block}

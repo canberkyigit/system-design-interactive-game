@@ -1,0 +1,713 @@
+{
+  "id": 11,
+  "title_en": "Design A News Feed System",
+  "title_tr": "Akış Fırtınası",
+  "tagline": "Bu leveli bitirdiğinde bir haber akışı (news feed) sistemini; gönderi yayınlama ve akış okuma yollarıyla, fanout stratejileri ve katmanlı cache mimarisiyle birlikte mülakatta savunabileceksin.",
+  "story": "Sosyal ağ girişimi 'Pıtırcık' 10 milyon günlük aktif kullanıcıya ulaştı ve herkes arkadaşlarının son paylaşımlarını anında görmek istiyor. Ama platformun yıldızı ünlü şef 'Zeytin Usta' her tarif paylaştığında sunucular inliyor. Senin görevin: gönderiyi saniyeler içinde doğru akışlara taşıyan, ünlülerin paylaşımlarında çökmeyen ve akışı göz açıp kapayıncaya kadar yükleyen mimariyi kurmak. Fanout motorlarını ısıt, mimar!",
+  "builds_on": [
+    "ch01 load-balancer / stateless web tier: Hem yayınlama hem okuma yolunda istekler load balancer ile web sunucularına dağıtılır; wrap-up'ta web katmanını stateless tutmak tekrar vurgulanır.",
+    "ch01 cache-tier ve CDN: Akış sistemi cache üzerine kuruludur (post cache, user cache, news feed cache) ve medya içerikleri CDN'den sunulur.",
+    "ch01 message-queue: Fanout servisi arkadaş listesi ve post ID'yi kuyruğa atar; fanout worker'lar bunu tüketir.",
+    "ch01 database-replication / sharding / vertical vs horizontal scaling: Wrap-up'taki veritabanı ölçekleme konuşma başlıklarının hepsi ilk bölümden gelir.",
+    "ch04 rate-limiter: Web sunucuları spam'i önlemek için kullanıcının belirli sürede yapabileceği gönderi sayısını sınırlar.",
+    "ch05 consistent-hashing: Ünlü kullanıcıların yarattığı hotkey sorununu hafifletmek için istek/veriyi daha eşit dağıtmakta kullanılır.",
+    "ch10 notification-system: Yayınlama akışındaki notification service, arkadaşlara yeni içerik olduğunu push bildirimiyle haber verir."
+  ],
+  "concepts": [
+    {
+      "id": "news-feed-definition",
+      "name": "News feed — Haber akışı",
+      "explain": "Haber akışı, uygulamayı açtığında karşına çıkan ve sürekli tazelenen, kişiye özel bir gönderi şeridir: takip ettiğin insanların, sayfaların ve toplulukların paylaştığı yazılar, görseller, videolar, bağlantılar, uygulama etkinlikleri ve beğeniler burada toplanır. Mülakatlarda en sık gelen sorulardan biridir; bir sosyal ağın akışı, bir fotoğraf uygulamasının akışı ya da bir mikroblog zaman tüneli tasarlamak aslında aynı problemin farklı kılıklarıdır. İşin özü iki şeydir: birinin yazdığı gönderiyi onu takip edenlere verimli şekilde ulaştırmak ve akışı açan kişiye onu çok hızlı göstermek.",
+      "key_points": [
+        "Sürekli güncellenen, kişiye özel gönderi listesi",
+        "İçerik: durum, fotoğraf, video, link, aktivite, beğeni",
+        "Benzer sorular: sosyal ağ akışı, fotoğraf uygulaması akışı, zaman tüneli",
+        "İki temel problem: gönderiyi dağıtmak ve akışı hızlı okumak"
+      ],
+      "analogy": "Kişisel gazeten gibi: matbaa (sistem) her sabah sadece senin abone olduğun köşe yazarlarının yazılarını en yeniden eskiye dizip kapına bırakır.",
+      "visual": "Telefon ekranında yukarıdan aşağı kayan kart listesi; yeni bir gönderi geldiğinde en üste kayarak eklenir ve eski kartlar aşağı itilir. Kartların her birinde küçük bir yazar avatarı ve zaman damgası, en yeni en üstte."
+    },
+    {
+      "id": "feed-requirements",
+      "name": "Requirements & scope — Gereksinimleri netleştirme",
+      "explain": "Önce hangi özelliklerin destekleneceğini netleştirmek gerekir. Bu senaryoda uygulama hem mobil hem web'dir. Temel özellik: kullanıcı gönderi yayınlayabilir ve arkadaşlarının gönderilerini akış sayfasında görebilir. Sıralama, basitlik için ters kronolojik (en yeni en üstte) kabul edilir; yakın arkadaşlara daha yüksek skor vermek gibi konu/sıralama skorları kapsam dışıdır. Bir kullanıcının en fazla 5000 arkadaşı olabilir, trafik 10 milyon DAU'dur ve akış metnin yanında resim ve video gibi medya dosyaları da içerebilir.",
+      "key_points": [
+        "Platform: mobil + web",
+        "Özellik: gönderi yayınla + arkadaşların gönderilerini gör",
+        "Sıralama: ters kronolojik (ranking kapsam dışı)",
+        "Maksimum 5000 arkadaş",
+        "10 milyon DAU",
+        "Medya: resim ve video desteklenir"
+      ],
+      "analogy": "Bir konser organizasyonunda önce salon kapasitesini, kaç sahne olacağını ve kayıt yapılıp yapılmayacağını sormak gibi: ses sistemini ancak bunlardan sonra seçersin.",
+      "visual": "Gereksinim kartları bir pano üzerine düşer: 'Mobil+Web' ikonları, '5000' rozetli bir arkadaş ağı, '10M DAU' sayacı, saat yönünün tersine dönen ok (ters kronolojik), resim+video ikonları. Kapsam dışı olan 'ranking skoru' kartı gri ve üstü çizili halde kenara itilir."
+    },
+    {
+      "id": "two-flows",
+      "name": "Feed publishing vs. news feed building — İki ana akış",
+      "explain": "Tasarım iki akışa bölünür. Feed publishing (yayınlama): kullanıcı bir gönderi paylaştığında veri cache'e ve veritabanına yazılır ve gönderi arkadaşlarının akışlarına yerleştirilir. News feed building (akış oluşturma/okuma): basitlik için akış, arkadaşların gönderilerinin ters kronolojik sırada bir araya getirilmesiyle oluşturulur. Bu ayrım yazma yolu ile okuma yolunu ayrı ayrı optimize edebilmemizi sağlar; derin dalışta da her biri ayrı incelenir.",
+      "key_points": [
+        "Yazma yolu: gönderi → cache + DB → arkadaşların akışına dağıtım",
+        "Okuma yolu: arkadaşların gönderilerini ters kronolojik toplama",
+        "İki akış ayrı optimize edilir"
+      ],
+      "analogy": "Bir kütüphanede kitap bağışı kabul etmek (yazma) ile okuyucuya rafından kitap vermek (okuma) ayrı masalarda yapılır; ikisi de aynı rafları kullanır.",
+      "visual": "Ekran ikiye bölünür: solda yukarıdan aşağı akan turuncu 'yayınlama' oku, sağda aşağıdan yukarı akan mavi 'okuma' oku. Ortada ikisinin paylaştığı cache katmanı parlar."
+    },
+    {
+      "id": "feed-apis",
+      "name": "News feed APIs — Yayınlama ve okuma API'leri",
+      "explain": "İstemcinin sunucuyla konuşmasının ana yolu HTTP tabanlı API'lerdir; durum paylaşmak, akışı almak, arkadaş eklemek gibi eylemleri sağlar. En önemli ikisi şunlardır. Feed publishing API: POST /v1/me/feed; parametreler content (gönderinin metni) ve auth_token (isteği doğrulamak için). Newsfeed retrieval API: GET /v1/me/feed; parametre auth_token. Örneğin 'Hello' içerikli bir gönderi /v1/me/feed?content=Hello&auth_token={auth_token} şeklinde gönderilir.",
+      "key_points": [
+        "POST /v1/me/feed → params: content, auth_token",
+        "GET /v1/me/feed → params: auth_token",
+        "HTTP tabanlı; diğer eylemler: arkadaş ekleme vb.",
+        "auth_token her istekte kimlik doğrulama için"
+      ],
+      "analogy": "Bir panoya ilan asmak (POST) ve panodaki ilanları okumak (GET): ikisinde de kapıdaki görevli kimlik kartına (auth_token) bakar.",
+      "visual": "İki API kartı: turuncu 'POST /v1/me/feed' kartının içinde content ve auth_token alanları; mavi 'GET /v1/me/feed' kartında sadece auth_token. Oyuncu doğru parametreleri sürükleyip kartlara yerleştirir; yanlış parametre (ör. GET'e content) kırmızı yanar."
+    },
+    {
+      "id": "publish-high-level",
+      "name": "Feed publishing high-level — Yayınlama akışı bileşenleri",
+      "explain": "Yayınlama akışında kullanıcı tarayıcı veya mobil uygulamadan gönderi yapar (DNS çözümlemesi sonrası istek sisteme gelir). Load balancer trafiği web sunucularına dağıtır. Web sunucuları trafiği iç servislere yönlendirir. Post service gönderiyi veritabanına ve cache'e (post DB, post cache) kalıcı olarak yazar. Fanout service yeni içeriği arkadaşların akışına iter; akış verisi hızlı okunması için news feed cache'te tutulur. Notification service ise arkadaşlara yeni içerik olduğunu haber verir ve push bildirimi gönderir.",
+      "key_points": [
+        "User → (DNS) → Load balancer → Web servers",
+        "Post service: post DB + post cache",
+        "Fanout service: news feed cache'e dağıtım",
+        "Notification service: arkadaşlara push bildirim",
+        "Web sunucusu üç servise paralel yönlendirir"
+      ],
+      "analogy": "Bir gazetecinin yazısı geldiğinde: arşiv ekibi yazıyı arşivler (post service), dağıtım ekibi abonelerin kutusuna kopyasını koyar (fanout), santral de abonelere 'yeni yazı var' diye SMS atar (notification).",
+      "visual": "Kullanıcıdan çıkan 'Hello' gönderisi load balancer'dan geçip web sunucusuna gelir ve üçe bölünür: biri Post Service → Post Cache → Post DB'ye iner, biri Fanout Service → News Feed Cache'e, biri Notification Service'ten çıkıp arkadaş telefonlarına çan ikonu olarak düşer."
+    },
+    {
+      "id": "build-high-level",
+      "name": "News feed building high-level — Akış okuma bileşenleri",
+      "explain": "Okuma akışında kullanıcı akışını almak için /v1/me/feed isteği gönderir. Load balancer isteği web sunucularına yönlendirir, web sunucuları isteği newsfeed service'e iletir. Newsfeed service akışı cache'ten getirir. Newsfeed cache ise akışı oluşturmak için gereken gönderi ID'lerini saklar. Yüksek seviyede okuma yolu bu kadar sadedir; tam gönderi nesnelerine dönüştürme (hydration) derin dalışta eklenir.",
+      "key_points": [
+        "User → Load balancer → Web servers → Newsfeed service → Newsfeed cache",
+        "Newsfeed cache yalnızca ID'leri tutar",
+        "Okuma cache üzerinden hızlı yapılır"
+      ],
+      "analogy": "Kütüphane kataloğu gibi: önce katalogdan (newsfeed cache) kitap numaralarını alırsın, kitapların kendisi başka raflardadır.",
+      "visual": "Mavi bir istek topu kullanıcıdan inip newsfeed service'e ulaşır, cache'ten bir ID listesi (#81, #77, #64...) alıp geri döner. ID'ler kartlarda sadece numara olarak görünür; 'ama bunlar sadece numara!' ipucu hydration'a köprü kurar."
+    },
+    {
+      "id": "web-servers-auth-ratelimit",
+      "name": "Web servers: authentication & rate limiting — Kimlik doğrulama ve gönderi sınırı",
+      "explain": "Web sunucuları istemcilerle iletişimin yanında kimlik doğrulama ve rate limiting uygular. Sadece geçerli bir auth_token ile oturum açmış kullanıcılar gönderi yapabilir. Sistem ayrıca bir kullanıcının belirli bir zaman diliminde yapabileceği gönderi sayısını sınırlar; bu, spam ve kötüye kullanım içeriğini önlemek için hayati önemdedir. Okuma yolunda da web sunucuları aynı kimlik doğrulama ve rate limiting katmanlarını taşır.",
+      "key_points": [
+        "Geçerli auth_token yoksa gönderi yok",
+        "Kullanıcı başına zaman penceresinde gönderi sınırı",
+        "Amaç: spam ve kötüye kullanım içeriğini engellemek",
+        "Bölüm 4'teki rate limiter burada kullanılır"
+      ],
+      "analogy": "Mahalle panosuna ilan asmak için muhtarlıktan kart almak ve günde en fazla birkaç ilan asabilmek gibi.",
+      "visual": "Web sunucusu kutusunun üstünde iki katman: 'Authentication' kilidi ve 'Rate Limiting' kum saati. Token'sız istekler kilitte sekerek düşer; aynı kullanıcıdan gelen hızlı ardışık gönderiler kum saatinde birikir ve fazlası reddedilir."
+    },
+    {
+      "id": "fanout-on-write",
+      "name": "Fanout on write (push model) — Yazarken dağıt",
+      "explain": "Fanout, bir gönderiyi tüm arkadaşlara ulaştırma sürecidir. Fanout on write (push modeli) yaklaşımında akış yazma anında önceden hesaplanır: gönderi yayınlanır yayınlanmaz arkadaşların cache'indeki akışlarına eklenir. Artıları: akış gerçek zamanlı oluşur ve arkadaşlara anında itilebilir; akış zaten önceden hesaplandığı için okumak çok hızlıdır. Eksileri: çok arkadaşı olan bir kullanıcıda arkadaş listesini çekip hepsinin akışını üretmek yavaş ve zaman alıcıdır; buna hotkey problemi denir. Ayrıca nadiren giriş yapan veya pasif kullanıcılar için akış hesaplamak işlem gücünü boşa harcar.",
+      "key_points": [
+        "Akış yazma anında önceden hesaplanır",
+        "+ Gerçek zamanlı, anında itilebilir",
+        "+ Okuma çok hızlı",
+        "− Çok arkadaşlı kullanıcıda yavaş: hotkey problemi",
+        "− Pasif kullanıcılar için boşa hesaplama"
+      ],
+      "analogy": "Sabah gazetesini her abonenin kapısına önceden bırakmak: abone kapıyı açar açmaz okur, ama tatile gitmiş abonelerin kapısında da gazete birikir ve dağıtıcı bir milyon aboneli bir yazarın yazısını dağıtırken bayılır.",
+      "visual": "Bir yazar düğümünden çıkan gönderi, ışık parçacıkları halinde tüm arkadaş düğümlerinin akış kutularına anında akar. Pasif (gri, uyuyan 'zZz' ikonlu) kullanıcılara giden parçacıklar 'boşa harcandı' sayacını artırır. Yazar binlerce arkadaşa sahip olduğunda parçacık seli yazar düğümünü kırmızıya boyar (hotkey)."
+    },
+    {
+      "id": "fanout-on-read",
+      "name": "Fanout on read (pull model) — Okurken topla",
+      "explain": "Fanout on read (pull modeli) yaklaşımında akış okuma anında oluşturulur; isteğe bağlı (on-demand) bir modeldir. Kullanıcı ana sayfasını yüklediğinde arkadaşlarının son gönderileri o an çekilir. Artıları: nadiren giriş yapan veya pasif kullanıcılar için daha iyidir çünkü onlara boşuna işlem gücü harcanmaz; veri arkadaşlara itilmediği için hotkey problemi de yoktur. Eksisi: akış önceden hesaplanmadığı için akışı getirmek yavaştır.",
+      "key_points": [
+        "Akış okuma anında, talep üzerine oluşturulur",
+        "+ Pasif kullanıcılara kaynak harcanmaz",
+        "+ Hotkey problemi yok",
+        "− Okuma yavaş (önceden hesap yok)"
+      ],
+      "analogy": "Gazeteyi bayiden kendin almak: kimse sana boşuna gazete taşımaz, ama her sabah bayiye gidip yazarların masalarından sayfaları toplaman zaman alır.",
+      "visual": "Okuyucu düğümü akışını açtığında arkadaş düğümlerine doğru 'kancalar' uzanır ve son gönderileri kendine çeker; kanca sayısı arttıkça yükleme çubuğu uzar. Pasif kullanıcılar hiç kanca atmadığı için sistem sessiz kalır."
+    },
+    {
+      "id": "hybrid-fanout",
+      "name": "Hybrid fanout & hotkey mitigation — Hibrit yaklaşım",
+      "explain": "Bölüm iki modelin faydalarını alıp tuzaklarından kaçınmak için hibrit bir yaklaşım benimser. Akışı hızlı getirmek çok kritik olduğundan kullanıcıların çoğunluğu için push modeli kullanılır. Ünlüler veya çok sayıda arkadaşı/takipçisi olan kullanıcılar için ise sistemi aşırı yüklememek adına takipçilerin bu içeriği talep üzerine çekmesine (pull) izin verilir. Ayrıca consistent hashing, istekleri ve veriyi daha eşit dağıttığı için hotkey problemini hafifletmede faydalı bir tekniktir.",
+      "key_points": [
+        "Çoğunluk: push (hızlı okuma)",
+        "Ünlüler / çok takipçililer: takipçiler pull eder",
+        "Amaç: hızlı okuma + aşırı yükten kaçınma",
+        "Consistent hashing hotkey'i hafifletir (yükü daha dengeli dağıtır)"
+      ],
+      "analogy": "Mahalle bakkalının sık müşterilere sipariş üzerine kapıya servis yapması (push), ama herkesin bildiği ünlü bir kitabın binlerce kopyasını kapı kapı dağıtmak yerine 'gel raftan al' demesi (pull).",
+      "visual": "Ağda normal düğümler push parçacıkları saçar; ünlü düğüm (büyük, altın renkli) parçacık saçmaz, onun yerine takipçiler okuma anında ona ince kanca atar. Bir 'ünlü eşiği' slider'ı oynatıldıkça hangi düğümlerin altına döndüğü ve sistem yükü göstergesinin nasıl değiştiği görülür."
+    },
+    {
+      "id": "fanout-service-steps",
+      "name": "Fanout service internals — Fanout servisinin 5 adımı",
+      "explain": "Fanout servisi şöyle çalışır. 1) Arkadaş ID'lerini graph database'den çeker. 2) Arkadaşların bilgilerini user cache'ten alır ve kullanıcı ayarlarına göre filtreler; örneğin birini sessize aldıysan arkadaş olsanız bile gönderileri akışında görünmez, ya da kullanıcı bilgiyi seçili arkadaşlarla paylaşıp diğerlerinden gizlemiş olabilir. 3) Filtrelenmiş arkadaş listesini ve yeni post ID'sini mesaj kuyruğuna gönderir. 4) Fanout worker'lar kuyruktan veriyi çeker ve akış verisini news feed cache'e yazar. 5) <post_id, user_id> çiftleri news feed cache'te saklanır; her yeni gönderi bu tabloya eklenir.",
+      "key_points": [
+        "1. Graph DB → friend IDs",
+        "2. User cache → arkadaş bilgisi + ayar filtresi (mute, seçili paylaşım)",
+        "3. Arkadaş listesi + yeni post ID → message queue",
+        "4. Fanout workers kuyruktan çeker",
+        "5. <post_id, user_id> → news feed cache"
+      ],
+      "analogy": "Düğün davetiyesi dağıtımı: önce rehberden (graph DB) isimleri çekersin, küs olduklarını ve 'sadece yakın aile' olanları elersin, listeyi kuryelere (kuyruk) verirsin, kuryeler her evin posta kutusuna davetiye numarasını bırakır.",
+      "visual": "Fanout Service kutusundan numaralı oklar çıkar: (1) Graph DB'ye 'get friend ids', (2) User Cache'e 'get friends data' — burada bazı arkadaş kartları 'sessize alındı' damgasıyla düşer, (3) kalan liste + post ID zarfı Message Queue'ya girer, (4) Fanout Workers zarfı çeker, (5) News Feed Cache tablosuna yeni satırlar eklenir."
+    },
+    {
+      "id": "graph-database",
+      "name": "Graph database — Arkadaşlık ilişkileri için graf veritabanı",
+      "explain": "Fanout servisi arkadaş ID'lerini bir graph database'den alır. Graph veritabanları, düğümler (kullanıcılar) ve kenarlar (arkadaşlık ilişkileri) üzerine kurulu oldukları için arkadaşlık ilişkilerini yönetmeye ve arkadaş önerisi (ör. arkadaşının arkadaşı) üretmeye çok uygundur. Bu tür ilişki sorguları graf yapısında doğal ve verimli biçimde ifade edilir.",
+      "key_points": [
+        "Arkadaşlık ilişkilerini yönetmek için uygun",
+        "Arkadaş önerisi (friend-of-friend) sorgularına uygun",
+        "Fanout'un ilk adımı: friend ID'leri buradan gelir"
+      ],
+      "analogy": "Bir köyün akrabalık şeması gibi: kimin kimin kuzeni olduğunu tablolardan değil, çizgilerle bağlı bir ağaçtan okursun.",
+      "visual": "Düğümler ve kenarlardan oluşan bir ağ; bir kullanıcı seçildiğinde doğrudan arkadaşları parlar, ikinci halkadaki 'arkadaşın arkadaşı' düğümleri soluk renkle 'öneri' olarak belirir."
+    },
+    {
+      "id": "user-settings-filtering",
+      "name": "Friend filtering by settings — Mute ve seçili paylaşım filtresi",
+      "explain": "Fanout sırasında her arkadaş otomatik olarak gönderiyi almaz. Sistem user cache'ten arkadaş bilgilerini aldıktan sonra kullanıcı ayarlarına göre filtreleme yapar. Birini sessize (mute) aldıysan, arkadaşlığınız devam etse bile onun gönderileri akışına düşmez. Ayrıca gönderiyi yapan kişi bilgiyi sadece belirli arkadaşlarla paylaşmayı veya bazı kişilerden gizlemeyi seçebilir; bu durumda o kişilerin akışına da eklenmez.",
+      "key_points": [
+        "Filtre fanout'un 2. adımında, user cache verisiyle yapılır",
+        "Mute: arkadaşlık sürer ama gönderiler akışta görünmez",
+        "Seçili paylaşım / gizleme: gönderi sadece seçilenlere gider",
+        "Filtre kuyruğa gitmeden önce uygulanır → gereksiz yazma olmaz"
+      ],
+      "analogy": "Grup sohbetinde birini sessize almak gibi: gruptan çıkmadın, ama onun mesajları bildirim olarak düşmüyor.",
+      "visual": "Fanout'tan çıkan arkadaş listesi kartlarından bazıları üzerinde 'mute' (sesi kısılmış hoparlör) veya 'gizli' (göz üstü çizili) ikonları belirir ve bu kartlar kuyruğa girmeden önce elekten düşer."
+    },
+    {
+      "id": "newsfeed-cache-ids",
+      "name": "News feed cache: IDs only + limit — Sadece ID saklayan akış cache'i",
+      "explain": "News feed cache'i bir <post_id, user_id> eşleme tablosu olarak düşünebilirsin; her yeni gönderi bu tabloya eklenir. Tüm kullanıcı ve gönderi nesnelerini cache'te saklamak bellek tüketimini çok büyütür, bu yüzden sadece ID'ler tutulur. Bellek boyutunu küçük tutmak için ayarlanabilir (configurable) bir limit konur. Kullanıcıların binlerce gönderi geriye kaydırma ihtimali düşüktür; çoğu sadece en yeni içerikle ilgilenir, bu yüzden limit olsa bile cache miss oranı düşük kalır.",
+      "key_points": [
+        "Yapı: <post_id, user_id> eşleme tablosu",
+        "Sadece ID'ler → bellek tasarrufu",
+        "Ayarlanabilir limit (son N gönderi)",
+        "Kullanıcılar çoğunlukla en yeni içeriğe bakar → düşük cache miss"
+      ],
+      "analogy": "Buzdolabının kapısındaki alışveriş notu: ürünlerin kendisini değil, sadece isimlerini yazarsın; not da yalnızca son birkaç satırı tutar, çünkü eski listeye kimse bakmaz.",
+      "visual": "İki sütunlu bir tablo (post_id | user_id); yeni satırlar üstten eklenir, tablo belirlenen limite ulaşınca en alttaki satırlar soluklaşıp düşer. Yan tarafta 'tam nesne saklasaydık' modu açıldığında bellek çubuğu taşar ve kırmızıya döner."
+    },
+    {
+      "id": "feed-retrieval-hydration",
+      "name": "News feed retrieval & hydration — Akışı okuma ve 'doldurma'",
+      "explain": "Okuma derin dalışında akış şöyle oluşur: kullanıcı /v1/me/feed isteği yollar, load balancer isteği web sunucularına dağıtır, web sunucuları news feed service'i çağırır. Servis news feed cache'ten post ID listesini alır. Ama akış sadece ID listesi değildir; kullanıcı adı, profil fotoğrafı, gönderi metni, gönderi görseli gibi şeyler içerir. Bu yüzden servis user cache ve post cache'ten tam kullanıcı ve gönderi nesnelerini çekerek 'tamamen doldurulmuş' (fully hydrated) akışı oluşturur ve JSON formatında istemciye döner. Resim ve videolar gibi medya içerikleri ise hızlı erişim için CDN'de saklanır ve istemci tarafından oradan alınır.",
+      "key_points": [
+        "Adım: ID'leri news feed cache'ten al",
+        "Hydration: user cache + post cache'ten tam nesneler",
+        "Cache'te yoksa user DB / post DB'ye inilir",
+        "Sonuç JSON olarak istemciye döner",
+        "Medya (resim, video) CDN'den gelir"
+      ],
+      "analogy": "Restoran siparişi: garson mutfaktan sadece masa numaralarını (ID) alırsa müşteri doymaz; her numaraya ait yemeği (nesne) tabağa koyup öyle servis eder. Tatlıyı ise (medya) yandaki pastane vitrininden (CDN) alırsın.",
+      "visual": "Boş iskelet kartlar (sadece #ID yazıyor) ekrana düşer; user cache'ten gelen avatar ve isim, post cache'ten gelen metin kartlara 'dolarak' yerleşir; son olarak CDN bulutundan gelen resim kartın görsel alanına kayar. Tamamlanan kart parlar."
+    },
+    {
+      "id": "cdn-media",
+      "name": "CDN for media — Medya içeriklerini CDN'den sunmak",
+      "explain": "Akış resim ve video gibi medya dosyaları içerebildiği için bunlar hızlı erişim amacıyla CDN'de saklanır. İstemci, sunucudan JSON olarak gelen akışı render ederken medya dosyalarını doğrudan CDN'den çeker. Böylece ağır medya trafiği web sunucularına ve cache katmanına yük bindirmez.",
+      "key_points": [
+        "Resim ve videolar CDN'de",
+        "İstemci medyayı doğrudan CDN'den alır",
+        "Web/cache katmanı hafif kalır"
+      ],
+      "analogy": "Her mahallede bir şube açan fırın gibi: ekmeği merkez fırından değil, en yakın şubeden alırsın.",
+      "visual": "İstemciden iki ayrı ok çıkar: biri web sunucularına (JSON akış), biri bulut şeklindeki CDN'e (resim/video). CDN okundan gelen görseller anında kartlara yerleşir."
+    },
+    {
+      "id": "cache-architecture",
+      "name": "Cache architecture: 5 layers — 5 katmanlı cache mimarisi",
+      "explain": "Cache bir akış sistemi için son derece önemlidir ve 5 katmana ayrılır. News Feed katmanı akışların ID'lerini saklar. Content katmanı her gönderinin verisini saklar; popüler içerik 'hot cache'te, diğerleri normal cache'te tutulur. Social Graph katmanı kullanıcı ilişki verisini (follower, following) saklar. Action katmanı bir kullanıcının bir gönderiyi beğenip beğenmediği, yanıtlayıp yanıtlamadığı veya başka bir eylem yapıp yapmadığı bilgisini (liked, replied, others) tutar. Counters katmanı beğeni, yanıt, takipçi, takip edilen gibi sayaçları (like counter, reply counter, other counters) tutar.",
+      "key_points": [
+        "News Feed: akış ID'leri",
+        "Content: gönderi verisi; hot cache (popüler) + normal",
+        "Social Graph: follower, following",
+        "Action: liked, replied, others",
+        "Counters: like counter, reply counter, other counters (follower/following vb.)"
+      ],
+      "analogy": "Bir mutfak dolabının rafları gibi: en üstte günlük menü listesi (news feed), altında hazır yemekler — sık istenenler ön sırada (hot cache), sonra misafir listesi (social graph), kim neyi tattı notları (action) ve en altta sayaç defteri (counters).",
+      "visual": "5 katlı şeffaf bir kule; her kat etiketli ve içinde küçük kutular: News Feed [news feed], Content [hot cache, normal], Social Graph [follower, following], Action [liked, replied, others], Counters [like counter, reply counter, other counters]. Bir akış okunurken hangi katlara dokunulduğu ışıkla gösterilir."
+    },
+    {
+      "id": "feed-wrapup-scaling",
+      "name": "Wrap-up: scaling talking points — Toparlama ve ölçekleme başlıkları",
+      "explain": "Tasarım iki akıştan oluşur: feed publishing ve news feed retrieval. Her sistem tasarımı sorusunda olduğu gibi mükemmel bir tasarım yoktur; her şirketin kendine özgü kısıtları vardır ve sistemi bu kısıtlara göre tasarlaman, tasarım ve teknoloji seçimlerinin trade-off'larını anlaman gerekir. Zaman kalırsa ölçeklenebilirlik konuşulabilir. Veritabanı ölçekleme başlıkları: vertical vs horizontal scaling, SQL vs NoSQL, master-slave replication, read replicas, consistency models, database sharding. Diğer başlıklar: web katmanını stateless tut, olabildiğince cache'le, birden çok veri merkezini destekle, bileşenleri mesaj kuyruklarıyla gevşek bağla, kilit metrikleri izle (ör. zirve saatte QPS ve kullanıcı akışı yenilerken gecikme).",
+      "key_points": [
+        "Mükemmel tasarım yok; kısıtlara göre tasarla, trade-off'ları bil",
+        "DB: vertical vs horizontal, SQL vs NoSQL, master-slave, read replicas, consistency models, sharding",
+        "Stateless web tier",
+        "Mümkün olduğunca cache",
+        "Çoklu veri merkezi",
+        "Mesaj kuyruklarıyla loose coupling",
+        "Metrikler: zirve QPS, akış yenileme gecikmesi"
+      ],
+      "analogy": "Bir binayı teslim ederken mimarın 'temel sağlam, ama ileride kat çıkmak isterseniz şu kolonları güçlendirmek gerekir' diye not düşmesi.",
+      "visual": "Tamamlanmış mimari diyagramın etrafında yörüngede dönen 'ölçekleme rozetleri'; oyuncu her rozeti diyagramda ilgili bileşene sürükler (ör. 'Read replicas' → DB, 'Stateless' → web sunucuları, 'Multi-DC' → tüm sistem çerçevesi)."
+    }
+  ],
+  "flows": [
+    {
+      "name": "Yayınlama akışı (yüksek seviye)",
+      "steps": [
+        "Kullanıcı tarayıcı veya mobil uygulamadan POST /v1/me/feed ile 'Hello' içerikli gönderi yapar (content + auth_token).",
+        "Load balancer isteği web sunucularından birine dağıtır.",
+        "Web sunucuları isteği iç servislere yönlendirir.",
+        "Post service gönderiyi post DB ve post cache'e yazar.",
+        "Fanout service yeni içeriği arkadaşların news feed cache'ine iter.",
+        "Notification service arkadaşlara yeni içerik olduğunu push bildirimiyle haber verir."
+      ]
+    },
+    {
+      "name": "Yayınlama derin dalış: fanout servisi",
+      "steps": [
+        "Web sunucuları auth_token'ı doğrular ve kullanıcının gönderi sınırını (rate limiting) kontrol eder.",
+        "Fanout service arkadaş ID'lerini graph DB'den çeker (ünlü kullanıcılar için hibrit modelde push yapılmaz; takipçiler okurken çeker).",
+        "Fanout service arkadaş bilgilerini user cache'ten (yoksa user DB'den) alır ve mute / seçili paylaşım ayarlarına göre filtreler.",
+        "Fanout service filtrelenmiş arkadaş listesini ve yeni post ID'sini message queue'ya gönderir.",
+        "Fanout workers kuyruktan veriyi çeker.",
+        "Fanout workers <post_id, user_id> çiftlerini news feed cache'e ekler (configurable limit aşılırsa en eskiler düşer)."
+      ]
+    },
+    {
+      "name": "Okuma akışı (derin dalış)",
+      "steps": [
+        "Kullanıcı GET /v1/me/feed isteği gönderir.",
+        "Load balancer isteği web sunucularına dağıtır.",
+        "Web sunucuları (auth + rate limiting sonrası) news feed service'i çağırır.",
+        "News feed service news feed cache'ten post ID listesini alır.",
+        "News feed service user cache ve post cache'ten (gerekirse user DB / post DB) tam kullanıcı ve gönderi nesnelerini çekerek akışı doldurur (hydration).",
+        "Tamamen doldurulmuş akış JSON olarak istemciye döner.",
+        "İstemci resim ve videoları CDN'den çekerek akışı render eder."
+      ]
+    }
+  ],
+  "numbers": [
+    {
+      "label": "Maksimum arkadaş sayısı",
+      "value": "5000",
+      "note": "Push modelinde tek bir gönderi en kötü durumda 5000 akış cache yazmasına yol açar; fanout maliyetinin üst sınırını belirler."
+    },
+    {
+      "label": "Günlük aktif kullanıcı",
+      "value": "10 milyon DAU",
+      "note": "Okuma ve yazma trafiğinin ölçeğini belirler; cache ağırlıklı tasarımın gerekçesidir."
+    },
+    {
+      "label": "Fanout yazma maliyeti (türetilmiş)",
+      "value": "Push modelinde gönderi başına cache yazması ≈ filtrelenmiş arkadaş sayısı (en fazla 5000)",
+      "note": "Bölümde formül olarak verilmez; hotkey probleminin neden çıktığını sezmek için kaba hesap."
+    },
+    {
+      "label": "Cache katman sayısı",
+      "value": "5: News Feed, Content, Social Graph, Action, Counters",
+      "note": "Her katman farklı erişim desenine sahip veriyi ayrı tutar."
+    },
+    {
+      "label": "News feed cache satır yapısı",
+      "value": "<post_id, user_id>",
+      "note": "Sadece ID tutmak belleği küçük tutar; tam nesneler hydration sırasında user/post cache'ten gelir."
+    },
+    {
+      "label": "API uç noktaları",
+      "value": "POST /v1/me/feed (content, auth_token) · GET /v1/me/feed (auth_token)",
+      "note": "Yayınlama ve okumanın iki ana kapısı."
+    },
+    {
+      "label": "Fanout servisi adım sayısı",
+      "value": "5 adım: graph DB → user cache/filtre → message queue → fanout workers → news feed cache",
+      "note": "Mülakatta sırayla anlatılması beklenen akış."
+    }
+  ],
+  "tradeoffs": [
+    {
+      "topic": "Fanout on write (push) mu, fanout on read (pull) mu?",
+      "options": [
+        {
+          "name": "Fanout on write (push)",
+          "pros": [
+            "Akış gerçek zamanlı oluşur, arkadaşlara anında itilir",
+            "Okuma çok hızlı, çünkü akış önceden hesaplanmış"
+          ],
+          "cons": [
+            "Çok arkadaşlı kullanıcılarda yavaş ve pahalı (hotkey problemi)",
+            "Pasif / nadiren giren kullanıcılar için işlem gücü israfı"
+          ]
+        },
+        {
+          "name": "Fanout on read (pull)",
+          "pros": [
+            "Pasif kullanıcılara kaynak harcanmaz",
+            "Veri itilmediği için hotkey problemi yok"
+          ],
+          "cons": [
+            "Okuma yavaş, çünkü akış önceden hesaplanmamış"
+          ]
+        },
+        {
+          "name": "Hibrit (bölümün tercihi)",
+          "pros": [
+            "Çoğunluk için push sayesinde hızlı okuma",
+            "Ünlüler için pull sayesinde sistem aşırı yüklenmez"
+          ],
+          "cons": [
+            "İki yolu birlikte işletmek daha karmaşık; okuma anında push edilmiş akış ile ünlülerden çekilen gönderilerin birleştirilmesi gerekir"
+          ]
+        }
+      ],
+      "verdict": "Akışı hızlı okumak kritik olduğu için çoğunluk push ile beslenir; ünlü / çok takipçili hesapların gönderileri takipçiler tarafından talep üzerine çekilir. Hotkey'i ayrıca consistent hashing ile hafiflet."
+    },
+    {
+      "topic": "News feed cache'te tam nesne mi, sadece ID mi?",
+      "options": [
+        {
+          "name": "Tam kullanıcı ve gönderi nesneleri",
+          "pros": [
+            "Okumada ek cache çağrısı gerekmez"
+          ],
+          "cons": [
+            "Bellek tüketimi çok büyür",
+            "Aynı gönderi binlerce akışta kopyalanır"
+          ]
+        },
+        {
+          "name": "Sadece <post_id, user_id> + ayarlanabilir limit",
+          "pros": [
+            "Bellek küçük kalır",
+            "Kullanıcılar en yeni içeriğe baktığı için cache miss düşük"
+          ],
+          "cons": [
+            "Okumada user cache ve post cache'ten hydration gerekir",
+            "Limitin ötesine kaydırılırsa cache miss olur"
+          ]
+        }
+      ],
+      "verdict": "Bölüm sadece ID saklamayı ve limit koymayı seçer; hydration maliyeti, bellek tasarrufuna değer."
+    },
+    {
+      "topic": "Akış sıralaması: ters kronolojik mi, skorlu sıralama mı?",
+      "options": [
+        {
+          "name": "Ters kronolojik",
+          "pros": [
+            "Basit, anlaşılır; mülakatta kapsamı yönetilebilir tutar"
+          ],
+          "cons": [
+            "Kişiselleştirme yok"
+          ]
+        },
+        {
+          "name": "Konu/yakınlık skorlarına göre sıralama",
+          "pros": [
+            "Yakın arkadaşların gönderileri öne çıkar"
+          ],
+          "cons": [
+            "Ek sıralama mantığı gerektirir; bu bölümün kapsamı dışında"
+          ]
+        }
+      ],
+      "verdict": "Mülakatçı basitlik için ters kronolojik sırayı seçti; kapsamı netleştirme adımında bunu sormak önemlidir."
+    }
+  ],
+  "simulation": {
+    "title": "Fanout Motoru: Ünlü Şef Paylaşım Yaptı!",
+    "goal": "120 saniyelik oyun süresi boyunca: (1) akış okuma p95 gecikmesi 200 ms altında kalmalı, (2) fanout kuyruk birikimi hiçbir zaman 5000 görevi aşmamalı, (3) pasif kullanıcılara yapılan 'boşa yazma' toplam yazmaların %30'unu geçmemeli, (4) sessize alınmış (mute) birine ait gönderi hiçbir akışta görünmemeli. Dört koşul = 3 yıldız; ilk iki koşul + biri = 2 yıldız; ilk iki koşul = 1 yıldız.",
+    "mechanic": "Ekranda bir sosyal graf: 200 normal kullanıcı (her biri 20-150 arkadaş), 3 ünlü (her biri 5000 takipçi; 5000 bölümdeki arkadaş üst sınırıdır). Kullanıcıların %40'ı pasiftir (gri, okumaz). Sol panelde oyuncunun kontrolleri: (a) Strateji seçici: 'Hepsi Push', 'Hepsi Pull', 'Hibrit'; (b) Hibritte 'ünlü eşiği' slider'ı (takipçi sayısı bu değerin üstündeyse pull); (c) Fanout worker sayısı slider'ı; (d) News feed cache limiti slider'ı (kullanıcı başına saklanan ID sayısı); (e) 'Mute filtresi' anahtarı (kapalıysa sessize alınmış kişilerin gönderileri akışa sızar); (f) 'Consistent hashing' anahtarı (cache düğümlerine yükü daha dengeli dağıtır). Her tick'te: rastgele kullanıcılar gönderi yayınlar (POST), aktif kullanıcılar akışını okur (GET) ve bazen sayfayı aşağı kaydırır. Belirli anlarda 'Ünlü Paylaşım Yaptı!' olayı gelir ve tek bir gönderi 5000 takipçiye ulaşmak ister. Görsel geri bildirim: push edilen gönderiler graf kenarları boyunca parçacık olarak akar; kuyruk çubuğu dolar; cache düğümleri (4 adet) üzerinde ısı haritası; sağda canlı grafikler: okuma gecikmesi (p95), kuyruk birikimi, boşa yazma oranı, cache miss oranı. Başarısızlık: kuyruk 5000'i aşarsa ekran kırmızı yanıp söner ve 'Hotkey!' uyarısı çıkar; gecikme hedefi aşılırsa okuyucu avatarları 'yükleniyor' spinner'ında takılı kalır; mute ihlalinde kullanıcı 'şikayet' baloncuğu çıkarır. Skor: her başarılı okuma +1, hedef altı gecikme bonusu +0,5, her boşa yazma -0,1, her mute ihlali -20, kuyruk taşması saniye başına -10.",
+    "params": "Tick = 100 ms. Gönderi yayınlama olasılığı: aktif kullanıcı başına tick başına %0,5; ünlü paylaşımı: her 30 sn'de bir. Okuma olasılığı: aktif kullanıcı başına tick başına %2. Fanout worker kapasitesi: worker başına tick başına 50 cache yazması; varsayılan 4 worker. News feed cache limiti: varsayılan 200 ID. Okuma kaydırma derinliği: %90 ihtimalle ilk 50 gönderi, %9 ihtimalle 50-500, %1 ihtimalle 500+. Gecikme modeli (ms): cache'ten ID okuma 5; hydration gönderi başına 0,2 (sayfa 20 gönderi → 4); pull edilen her kaynak başına 15; cache miss (limit ötesi veya pull edilen içerik cache'te değil) başına DB okuma 40; consistent hashing kapalıyken en yoğun cache düğümünün yükü %200'ü aşarsa tüm okumalara +50. Ünlü eşiği varsayılanı: 1000 takipçi.",
+    "logic": "on_post(author, post_id):\n  if !auth_ok(author) or rate_limited(author): reject; return      // web sunucusu: auth + rate limit\n  post_db.write(post); post_cache.write(post)                          // post service\n  notify(author.friends)                                               // notification service (görsel çan)\n  mode = STRATEGY == 'push' ? 'push' : STRATEGY == 'pull' ? 'pull' : (author.followers > CELEB_THRESHOLD ? 'pull' : 'push')\n  if mode == 'pull': return                                            // takipçiler okurken çekecek\n  friend_ids = graph_db.friends(author)                                // adım 1\n  friends = user_cache.get(friend_ids)                                 // adım 2\n  if MUTE_FILTER_ON: friends = [f for f in friends if !f.muted(author) and post.visible_to(f)]\n  queue.push({friends, post_id})                                       // adım 3\nfanout_worker tick:                                                    // adım 4-5\n  repeat CAP times: (f, post_id) = queue.next_item()\n    feed_cache[f].prepend((post_id, author_id)); if len(feed_cache[f]) > LIMIT: feed_cache[f].pop_oldest()\n    if f.inactive: wasted_writes++\non_read(user):\n  ids = feed_cache[user].top(20)                                       // ID listesi\n  if STRATEGY in {'pull','hybrid'}: sources = (STRATEGY=='pull' ? user.friends : user.followed_celebs); ids = merge_by_time(ids, [latest_posts(s) for s in sources]) // pull edilenler okuma anında birleştirilir\n  if scroll_depth > LIMIT: latency += DB_READ (cache miss)\n  objs = hydrate(ids, user_cache, post_cache)                          // tam nesneler\n  media from CDN (gecikmeye eklenmez)\n  sort by created_at desc (ters kronolojik); return JSON\n  latency = 5 + 0.2*len(ids) + 15*len(pulled_sources) + 40*misses + hotspot_penalty\n  if !MUTE_FILTER_ON and any(p.author in user.muted for p in objs): mute_violation++\nhotspot_penalty: cache düğümü seçimi CONSISTENT_HASHING_ON ise hash ring ile (yük ≈ eşit), kapalıyken ünlü gönderileri ve onların okumaları tek düğüme yığılır.\nÖğretici beklenen sonuçlar: 'Hepsi Push' → her ünlü paylaşımı kuyruğa tek seferde 5000 görev ekler; normal trafikle birlikte kuyruk 5000 eşiğini aşar (Hotkey!), boşa yazma ≈ %40 (pasif kullanıcı oranı); 'Hepsi Pull' → yazma yok ama gecikme 15 ms × arkadaş sayısı ile yüzlerce ms'ye çıkar; 'Hibrit' + eşik ~1000 + mute açık + consistent hashing açık → tüm hedefler sağlanır.",
+    "teaches": [
+      "fanout-on-write",
+      "fanout-on-read",
+      "hybrid-fanout",
+      "fanout-service-steps",
+      "user-settings-filtering",
+      "newsfeed-cache-ids",
+      "feed-retrieval-hydration",
+      "web-servers-auth-ratelimit",
+      "cache-architecture"
+    ],
+    "three_d": "Three.js sahnesi: Kullanıcılar küre düğümler, arkadaşlıklar ince çizgiler olarak 3D bir 'sosyal galaksi' oluşturur; ünlüler büyük altın küreler, pasif kullanıcılar soluk gri. Push modunda bir gönderi yazarından çizgiler boyunca ışık parçacıkları halinde patlar (5000 takipçili ünlüde süpernova benzeri yoğun bir patlama ve kuyruk sütununun yükselmesi). Pull modunda okuyucu kürelerden kaynaklara ince lazer kancalar uzanır. Sahnenin altında 5 katlı yarı saydam cache kulesi (News Feed, Content, Social Graph, Action, Counters) durur; okuma sırasında ilgili katlar yanar. Kamera ünlü düğüme yakınlaşabilir; hibrit modda ünlüden parçacık çıkmadığı, takipçilerin ona kanca attığı net görülür."
+  },
+  "mini_interactions": [
+    {
+      "concept": "fanout-service-steps",
+      "type": "drag-order",
+      "spec": "Karışık 5 kartı sırala. Doğru sıra: (1) Graph DB'den arkadaş ID'lerini çek. (2) User cache'ten arkadaş bilgilerini al ve mute / seçili paylaşım ayarlarına göre filtrele. (3) Arkadaş listesini ve yeni post ID'sini message queue'ya gönder. (4) Fanout workers kuyruktan veriyi çeker. (5) <post_id, user_id> çiftlerini news feed cache'e yaz."
+    },
+    {
+      "concept": "fanout-on-write",
+      "type": "sort-into-buckets",
+      "spec": "Özellik kartlarını 'Fanout on write (push)' ve 'Fanout on read (pull)' kovalarına artı/eksi olarak yerleştir. Push artı: 'Akış gerçek zamanlı üretilir ve anında itilir', 'Okuma hızlıdır çünkü akış önceden hesaplanmış'. Push eksi: 'Çok arkadaşlı kullanıcıda yavaş (hotkey problemi)', 'Pasif kullanıcılar için işlem israfı'. Pull artı: 'Pasif kullanıcılara kaynak harcanmaz', 'Hotkey problemi yok'. Pull eksi: 'Akış önceden hesaplanmadığı için okuma yavaş'. Bitince 'Hibrit' düğmesi açılır: çoğunluk push, ünlüler pull, consistent hashing hotkey'i hafifletir."
+    },
+    {
+      "concept": "cache-architecture",
+      "type": "sort-into-buckets",
+      "spec": "Veri kartlarını 5 cache katmanına yerleştir. News Feed ← 'akış ID listesi'. Content ← 'popüler gönderi verisi (hot cache)', 'normal gönderi verisi'. Social Graph ← 'follower listesi', 'following listesi'. Action ← 'kullanıcı bu gönderiyi beğendi mi?', 'kullanıcı bu gönderiye yanıt verdi mi?', 'diğer eylemler'. Counters ← 'beğeni sayısı', 'yanıt sayısı', 'takipçi / takip edilen sayısı'."
+    },
+    {
+      "concept": "feed-retrieval-hydration",
+      "type": "step-animation",
+      "spec": "6 adımlı okuma animasyonu; oyuncu her adımda bir sonraki bileşeni tıklar: (1) Kullanıcı → GET /v1/me/feed, (2) Load balancer, (3) Web servers → News feed service, (4) News feed cache'ten post ID'leri, (5) User cache + Post cache'ten hydration, (6) JSON olarak istemciye dönüş. Paralel yan adım: resim/video CDN'den. 4. adımda kartlar sadece '#ID' gösterir; 5. adımda isim, avatar, metin dolar; CDN adımında görsel yerleşir. Yanlış tıklama (ör. 4. adımda Post DB'ye gitmek) 'Önce cache'teki ID listesi alınır' ipucu verir."
+    },
+    {
+      "concept": "hybrid-fanout",
+      "type": "slider",
+      "spec": "'Ünlü eşiği' slider'ı (100 - 5000 takipçi). Grafikte 10 örnek hesap: takipçi sayıları [50, 120, 300, 800, 1500, 2500, 4000, 5000, 5000, 5000]. Eşiğin üstündeki hesaplar pull'a geçer. Gösterge 1: bir tur paylaşımda push yazma sayısı = eşiğin altındaki hesapların takipçi toplamı (ör. eşik 1000 → 50+120+300+800 = 1270 yazma; eşik 5000 → tümü push: 24.270 yazma). Gösterge 2: okuma maliyeti = takip edilen pull hesap sayısı × 15 ms. Öğrenci düşük eşiğin yazmayı azaltıp okumayı yavaşlattığını, yüksek eşiğin tersini yaptığını görür."
+    },
+    {
+      "concept": "feed-apis",
+      "type": "matching",
+      "spec": "API'yi parametre setiyle eşleştir. 'Gönderi yayınla' → POST /v1/me/feed, params: content, auth_token. 'Akışı getir' → GET /v1/me/feed, params: auth_token. Yanlış seçenekler: 'GET /v1/me/feed + content' (okuma içerik almaz), 'POST /v1/me/feed sadece content' (auth_token şart). Ek mini görev: '/v1/me/feed?content=Hello&auth_token={auth_token}' isteğinin hangi akışa ait olduğunu seç → yayınlama."
+    }
+  ],
+  "quiz": [
+    {
+      "q": "Mülakatçı akış sıralaması için ne söyledi ve bu tasarımı nasıl etkiler?",
+      "options": [
+        "Akış yakın arkadaş skoruna göre sıralanır; ranking servisi gerekir",
+        "Akış basitlik için ters kronolojik sıralanır; en yeni gönderi en üstte",
+        "Akış alfabetik sıralanır",
+        "Sıralama istemci tarafında rastgele yapılır"
+      ],
+      "answer": 1,
+      "explain": "Basitlik için akış ters kronolojik kabul edildi. Skorlu sıralama aday tarafından seçenek olarak soruldu ama mülakatçı bunu kapsam dışı bıraktı; bu yüzden 'yakın arkadaş skoru' seçeneği cazip ama yanlış."
+    },
+    {
+      "q": "Bölümdeki gereksinimlere göre bir kullanıcının en fazla kaç arkadaşı olabilir ve trafik hacmi nedir?",
+      "options": [
+        "500 arkadaş, 1 milyon DAU",
+        "1000 arkadaş, 100 milyon DAU",
+        "5000 arkadaş, 10 milyon DAU",
+        "Sınırsız arkadaş, 10 milyon DAU"
+      ],
+      "answer": 2,
+      "explain": "Mülakatçı 5000 arkadaş ve 10 milyon DAU dedi. Bu sınır push modelinde tek bir gönderinin yaratabileceği maksimum fanout yazmasını da belirler."
+    },
+    {
+      "q": "Akışı okuma API'si hangisidir?",
+      "options": [
+        "GET /v1/me/feed, parametre: auth_token",
+        "POST /v1/me/feed, parametreler: content, auth_token",
+        "GET /v1/feed/{user_id}, parametre: content",
+        "PUT /v1/me/feed, parametre: post_id"
+      ],
+      "answer": 0,
+      "explain": "Okuma GET /v1/me/feed ile yapılır ve yalnızca auth_token alır. POST /v1/me/feed yayınlama API'sidir; content parametresi gönderinin metnidir."
+    },
+    {
+      "q": "Yayınlama akışında arkadaşlara 'yeni içerik var' push bildirimini hangi bileşen gönderir?",
+      "options": [
+        "Post service",
+        "Fanout service",
+        "Load balancer",
+        "Notification service"
+      ],
+      "answer": 3,
+      "explain": "Notification service arkadaşları bilgilendirip push bildirimi gönderir. Fanout service ise gönderiyi arkadaşların news feed cache'ine yerleştirir; bildirim göndermez, bu yüzden cazip ama yanlış."
+    },
+    {
+      "q": "Kayıtlı kullanıcıların önemli bir kısmı yalnızca ayda bir giriş yapıyor. Fanout on write'ın bu durumdaki dezavantajı nedir?",
+      "options": [
+        "Okuma çok yavaşlar",
+        "Pasif kullanıcılar için akışları önceden hesaplamak işlem gücünü boşa harcar",
+        "Gönderiler kaybolur",
+        "Hotkey problemi tamamen ortadan kalkar"
+      ],
+      "answer": 1,
+      "explain": "Push modeli akışı yazarken herkes için hesaplar; nadiren giren kullanıcılar bu akışları hiç okumadığı için kaynak israf edilir. Okumanın yavaş olması pull modelinin dezavantajıdır."
+    },
+    {
+      "q": "Fanout on read (pull) modelinin temel dezavantajı hangisidir?",
+      "options": [
+        "Hotkey problemi yaratır",
+        "Pasif kullanıcılara kaynak harcar",
+        "Akış önceden hesaplanmadığı için okuma yavaştır",
+        "Gönderiler gerçek zamanlı yayınlanamaz hale gelir ve kaybolur"
+      ],
+      "answer": 2,
+      "explain": "Pull modelinde akış okuma anında üretildiği için akışı getirmek yavaştır. Hotkey ve pasif kullanıcı israfı ise push modelinin dezavantajlarıdır; pull bunları çözer."
+    },
+    {
+      "q": "Platformdaki ünlü bir şefin milyonlarca takipçisi var ve her paylaşımında fanout sistemi tıkanıyor. Bölümün hibrit çözümü nedir?",
+      "options": [
+        "Şefin gönderilerini sadece e-postayla dağıtmak",
+        "Herkes için pull modeline geçmek",
+        "Şefin takipçi sayısını 5000 ile sınırlamak",
+        "Çoğunluk için push kullanmaya devam edip ünlünün takipçilerinin onun içeriğini okuma anında çekmesini (pull) sağlamak"
+      ],
+      "answer": 3,
+      "explain": "Hibrit yaklaşımda hızlı okuma için çoğunluk push ile beslenir; ünlüler ve çok takipçililer için takipçiler talep üzerine çeker. Herkes için pull'a geçmek okumayı yavaşlatır, bu yüzden tercih edilmez."
+    },
+    {
+      "q": "Bölüme göre hotkey problemini hafifletmek için hangi teknik faydalıdır?",
+      "options": [
+        "Consistent hashing",
+        "Master-slave replication",
+        "Ters kronolojik sıralama",
+        "Event ID ile dedupe"
+      ],
+      "answer": 0,
+      "explain": "Consistent hashing istekleri ve veriyi daha eşit dağıttığı için hotkey problemini hafifletir. Replikasyon okuma ölçeklemesi içindir; hotkey için bölümün önerdiği teknik değildir."
+    },
+    {
+      "q": "Ayşe, Burak'ı sessize aldı ama hâlâ arkadaşlar. Burak yeni bir gönderi paylaştı. Fanout servisi ne yapar?",
+      "options": [
+        "Ayşe'nin akışına ekler, çünkü arkadaşlar",
+        "User cache'ten bilgileri aldıktan sonra ayar filtresi Ayşe'yi eler; gönderi Ayşe'nin akışına eklenmez",
+        "Arkadaşlığı otomatik olarak siler",
+        "Gönderiyi Ayşe'ye sadece bildirim olarak yollar"
+      ],
+      "answer": 1,
+      "explain": "Fanout'un ikinci adımında arkadaşlar kullanıcı ayarlarına göre filtrelenir; mute edilen kişinin gönderileri arkadaşlık sürse bile akışta görünmez. Arkadaş olmak tek başına yeterli değildir."
+    },
+    {
+      "q": "News feed cache'te neden tam kullanıcı ve gönderi nesneleri yerine sadece <post_id, user_id> tutulur?",
+      "options": [
+        "Çünkü ID'ler daha güvenlidir",
+        "Çünkü CDN tam nesneleri saklar",
+        "Çünkü tam nesneleri saklamak bellek tüketimini çok büyütür; sadece ID ve ayarlanabilir limit belleği küçük tutar",
+        "Çünkü graph database tam nesneleri tutamaz"
+      ],
+      "answer": 2,
+      "explain": "Bölüm, tüm nesneleri saklamanın belleği şişireceğini söyler; ID'ler ve configurable limit ile bellek küçük tutulur. CDN yalnızca medya içindir; gönderi ve kullanıcı nesneleri user/post cache'ten hydration ile gelir."
+    },
+    {
+      "q": "News feed cache'e kullanıcı başına bir limit konduğunda cache miss oranı neden düşük kalır?",
+      "options": [
+        "Çoğu kullanıcı yalnızca en yeni içeriğe baktığından binlerce gönderi geriye kaydırma ihtimali düşüktür",
+        "Çünkü limit aşıldığında tüm akış silinir",
+        "Çünkü cache miss olduğunda istek reddedilir",
+        "Çünkü fanout on read kullanılır"
+      ],
+      "answer": 0,
+      "explain": "Kullanıcıların büyük kısmı sadece son gönderilerle ilgilenir; limitin ötesine inen istek nadirdir. Bu yüzden limit belleği küçültürken miss oranını pek artırmaz."
+    },
+    {
+      "q": "Bir gönderinin beğeni sayısı 5 katmanlı cache mimarisinde hangi katmanda tutulur; 'kullanıcı X bu gönderiyi beğendi mi?' bilgisi hangisinde?",
+      "options": [
+        "Content; Social Graph",
+        "News Feed; Counters",
+        "Social Graph; Content",
+        "Counters; Action"
+      ],
+      "answer": 3,
+      "explain": "Beğeni, yanıt, takipçi gibi sayaçlar Counters katmanında; bir kullanıcının gönderiyi beğenip beğenmediği veya yanıtlayıp yanıtlamadığı Action katmanında tutulur. Social Graph yalnızca follower/following ilişkilerini saklar."
+    }
+  ],
+  "interview_tips": [
+    "Önce kapsamı netleştir: mobil mi web mi, temel özellikler (gönderi yayınlama + arkadaş gönderilerini görme), sıralama (ters kronolojik mi, skorlu mu), arkadaş sınırı (5000), trafik (10M DAU), medya (resim ve video).",
+    "Tasarımı iki akışa böl ve bunu açıkça söyle: feed publishing ve news feed building/retrieval.",
+    "İki temel API'yi yaz: POST /v1/me/feed (content, auth_token) ve GET /v1/me/feed (auth_token).",
+    "Yayınlama derin dalışında web sunucularının authentication ve rate limiting yaptığını, gönderi sınırının spam'e karşı hayati olduğunu belirt.",
+    "Fanout on write ve fanout on read'i artı/eksileriyle karşılaştır, sonra hibrit yaklaşımı gerekçesiyle seç: çoğunluk push, ünlüler pull; hotkey için consistent hashing'i an.",
+    "Fanout servisinin 5 adımını sırayla anlat: graph DB → user cache + ayar filtresi (mute, seçili paylaşım) → message queue → fanout workers → news feed cache.",
+    "News feed cache'te sadece ID tutulduğunu ve configurable limit olduğunu, kullanıcıların çoğunlukla son içeriğe baktığı için miss oranının düşük kaldığını açıkla.",
+    "Okuma yolunda hydration'ı unutma: ID'ler user cache ve post cache'ten tam nesnelere dönüştürülür, JSON olarak döner; medya CDN'den gelir.",
+    "Cache'in 5 katmanını say: News Feed, Content (hot cache + normal), Social Graph, Action, Counters.",
+    "Toparlarken 'mükemmel tasarım yoktur, kısıtlara göre tasarlarız ve trade-off'ları biliriz' mesajını ver; zaman kalırsa DB ölçekleme (vertical vs horizontal, SQL vs NoSQL, master-slave, read replicas, consistency models, sharding) ve diğer başlıkları (stateless web tier, bol cache, çoklu veri merkezi, kuyruklarla loose coupling, zirve QPS ve akış yenileme gecikmesini izleme) kısaca an.",
+    "Sık hata: herkes için push seçip ünlü kullanıcıların yarattığı hotkey problemini görmezden gelmek ya da news feed cache'e tam nesne koymayı önermek."
+  ],
+  "glossary": [
+    {
+      "term": "News feed",
+      "tr": "Takip edilen kişilerin gönderilerinden oluşan, sürekli güncellenen kişisel akış."
+    },
+    {
+      "term": "Reverse chronological order",
+      "tr": "Ters kronolojik sıra: en yeni gönderi en üstte."
+    },
+    {
+      "term": "DAU (Daily Active Users)",
+      "tr": "Günlük aktif kullanıcı sayısı."
+    },
+    {
+      "term": "Feed publishing",
+      "tr": "Gönderiyi kaydedip arkadaşların akışına dağıtan yazma akışı."
+    },
+    {
+      "term": "News feed retrieval / building",
+      "tr": "Kullanıcının akışını toplayıp döndüren okuma akışı."
+    },
+    {
+      "term": "auth_token",
+      "tr": "API isteğini doğrulamak için kullanılan kimlik belirteci."
+    },
+    {
+      "term": "Post service",
+      "tr": "Gönderiyi post DB ve post cache'e yazan servis."
+    },
+    {
+      "term": "Fanout",
+      "tr": "Bir gönderiyi tüm arkadaşlara ulaştırma süreci."
+    },
+    {
+      "term": "Fanout on write (push model)",
+      "tr": "Akışı yazma anında önceden hesaplayıp arkadaşların cache'ine itme."
+    },
+    {
+      "term": "Fanout on read (pull model)",
+      "tr": "Akışı okuma anında, talep üzerine oluşturma."
+    },
+    {
+      "term": "Hotkey problem",
+      "tr": "Çok arkadaşlı/takipçili bir kullanıcının fanout'unun sistemi yavaşlatması ve yükü tek noktaya yığması."
+    },
+    {
+      "term": "Hybrid fanout",
+      "tr": "Çoğunluk için push, ünlüler için pull kullanan karma yaklaşım."
+    },
+    {
+      "term": "Graph database",
+      "tr": "Düğüm-kenar yapısıyla arkadaşlık ilişkilerini ve öneri sorgularını verimli yöneten veritabanı."
+    },
+    {
+      "term": "Fanout workers",
+      "tr": "Kuyruktan arkadaş listesi + post ID'yi alıp news feed cache'e yazan işçiler."
+    },
+    {
+      "term": "News feed cache",
+      "tr": "Kullanıcı başına <post_id, user_id> çiftlerini sınırlı sayıda tutan cache."
+    },
+    {
+      "term": "Hydration",
+      "tr": "ID listesini user cache ve post cache'ten çekilen tam nesnelerle doldurma."
+    },
+    {
+      "term": "Hot cache",
+      "tr": "Popüler içeriğin tutulduğu, en sık erişilen cache bölümü."
+    },
+    {
+      "term": "Social graph",
+      "tr": "Kullanıcılar arasındaki follower/following ilişki verisi."
+    },
+    {
+      "term": "Mute",
+      "tr": "Arkadaşlığı bitirmeden birinin gönderilerini akıştan gizleme."
+    },
+    {
+      "term": "CDN",
+      "tr": "Resim ve video gibi medyayı kullanıcıya yakın sunuculardan hızlı veren içerik dağıtım ağı."
+    },
+    {
+      "term": "Consistent hashing",
+      "tr": "Veriyi ve istekleri düğümlere daha dengeli dağıtarak hotkey'i hafifleten hash tekniği."
+    },
+    {
+      "term": "Read replicas",
+      "tr": "Okuma yükünü dağıtmak için ana veritabanının kopyaları."
+    },
+    {
+      "term": "Loose coupling",
+      "tr": "Bileşenlerin (ör. mesaj kuyruklarıyla) birbirine sıkı bağımlı olmadan çalışması."
+    }
+  ]
+}

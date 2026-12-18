@@ -1,0 +1,1058 @@
+{
+  "id": 4,
+  "title_en": "Design a Rate Limiter",
+  "title_tr": "Kapı Bekçisi: Trafik Freni",
+  "tagline": "Bu level'ın sonunda beş rate limiting algoritmasını karşılaştırıp doğru olanı seçebilecek, Redis tabanlı dağıtık bir rate limiter'ı kurallarıyla, header'larıyla ve race condition çözümüyle birlikte tasarlayabileceksin.",
+  "story": "Sosyal ağ girişimi Fısıltı'nın API'si dün gece bir bot ordusunun saldırısına uğradı; sunucular boğuldu, ücretli ödeme servisine yapılan çağrıların faturası tavan yaptı. CTO Derya Hanım sana kapının anahtarını verdi: 'Kim ne kadar istek atabilir, sen karar vereceksin; ama meşru kullanıcıyı da yavaşlatmayacaksın.' Beş farklı kova, sayaç ve pencere algoritması cephaneliğinde; doğru silahı seç, bekçi kuleni Redis üzerine kur ve flash sale gecesine hazır ol.",
+  "builds_on": [
+    "ch01 cache-tier: sayaçlar disk tabanlı veritabanında değil, hızlı ve TTL destekli in-memory cache'te (Redis) tutulur.",
+    "ch01 stateful-vs-stateless: web katmanı stateless olduğu için istemci her seferinde farklı rate limiter'a düşebilir; bu yüzden merkezi veri deposu gerekir.",
+    "ch01 message-queue: limitlenen istekler (ör. siparişler) daha sonra işlenmek üzere kuyruğa atılabilir.",
+    "ch01 multi-datacenter: düşük gecikme için rate limiter'ın kullanıcıya yakın edge lokasyonlarda çalışması.",
+    "ch01 single-point-of-failure: rate limiter veya cache sunucusu çökse bile tüm sistemin çökmemesi (yüksek hata toleransı) gereksinimi.",
+    "ch03 4 adımlı mülakat çerçevesi: kapsamı netleştir, high-level tasarım, deep dive, wrap-up adımları bu bölümde birebir uygulanır."
+  ],
+  "concepts": [
+    {
+      "id": "rate-limiter-basics",
+      "name": "Rate limiter — İstek hızı sınırlayıcı",
+      "explain": "Rate limiter, bir istemcinin ya da servisin belirli bir zaman diliminde gönderebileceği trafik miktarını kontrol eden bileşendir. HTTP dünyasında bu, 'şu kadar sürede en fazla şu kadar istek' kuralı demektir. Eşik aşıldığında fazladan gelen tüm çağrılar engellenir. Kurallar farklı varlıklara bağlanabilir: kullanıcıya, IP adresine, cihaza. Örneğin bir kullanıcı saniyede en fazla 2 gönderi yazabilir, aynı IP'den günde en fazla 10 hesap açılabilir, aynı cihazdan haftada en fazla 5 kez ödül talep edilebilir.",
+      "key_points": [
+        "Belirli zaman penceresinde izin verilen istek sayısını sınırlar",
+        "Eşiği aşan istekler bloklanır",
+        "Kural anahtarı: kullanıcı ID, IP, cihaz vb. olabilir",
+        "Örnekler: 2 gönderi/sn, IP başına 10 hesap/gün, cihaz başına 5 ödül/hafta"
+      ],
+      "analogy": "Gece kulübünün kapısındaki bekçi gibi: içeriye dakikada belli sayıda kişi alır, fazlasını 'biraz bekle' diye kapıda tutar ya da geri çevirir.",
+      "visual": "Soldan sağa akan istek topları; ortada bir turnike. Sayaç eşik değerine ulaşınca turnike kırmızıya döner ve yeni toplar sekip geri düşer. Öğrenci, eşik ve zaman penceresinin birlikte tanımlandığını görmeli."
+    },
+    {
+      "id": "rate-limiter-benefits",
+      "name": "Benefits of rate limiting — Neden sınırlamalıyız?",
+      "explain": "Rate limiting'in üç ana faydası vardır. Birincisi, kasıtlı ya da kazara oluşan DoS (Denial of Service) saldırılarının kaynakları tüketmesini engeller; büyük teknoloji şirketlerinin neredeyse tüm public API'leri bir tür sınır uygular. Örneğin Twitter 3 saatte 300 tweet, Google Docs API'si okuma için kullanıcı başına 60 saniyede 300 istek varsayılan limiti koyar. İkincisi maliyeti düşürür: fazla istek azaldıkça daha az sunucu gerekir ve kaynaklar öncelikli API'lere ayrılabilir; çağrı başına ücret ödenen üçüncü parti API'lerde (kredi kontrolü, ödeme, sağlık kaydı sorgusu) bu hayati önemdedir. Üçüncüsü, botların veya hatalı davranan kullanıcıların ürettiği fazla yükü süzerek sunucuların aşırı yüklenmesini önler.",
+      "key_points": [
+        "DoS kaynaklı kaynak açlığını (resource starvation) önler",
+        "Maliyet düşürür: daha az sunucu, ücretli 3. parti API çağrılarında tasarruf",
+        "Bot ve kötü davranışlı kullanıcı trafiğini süzerek aşırı yükü engeller",
+        "Twitter: 300 tweet / 3 saat; Google Docs okuma: 300 istek / kullanıcı / 60 sn"
+      ],
+      "analogy": "Açık büfe restoranda kişi başı tabak sınırı gibi: hem mutfak çökmez, hem maliyet kontrol altında kalır, hem de tek bir obur herkesin yemeğini bitiremez.",
+      "visual": "Üç sekmeli kalkan animasyonu: (1) DoS seli kalkana çarpıp dağılıyor, (2) para sayacı: limitsiz modda ücretli API faturası hızla artıyor, limitli modda yataylaşıyor, (3) sunucu CPU göstergesi kırmızıdan yeşile iniyor."
+    },
+    {
+      "id": "requirements-scoping",
+      "name": "Requirements & scope — Gereksinimleri netleştirme",
+      "explain": "Mülakatta önce soru sorarak kapsamı daraltırsın. Bu bölümde netleşen cevaplar şunlar: client-side değil server-side API rate limiter tasarlıyoruz; kurallar IP, kullanıcı ID veya başka özelliklere göre esnek tanımlanabilmeli; sistem çok büyük istek hacmini kaldırmalı; dağıtık ortamda çalışmalı; ayrı servis mi yoksa uygulama kodu içinde mi olacağı bize bırakılmış; limitlenen kullanıcı bilgilendirilmeli. Buradan çıkan gereksinimler: fazla istekleri doğru sınırlamak, HTTP yanıt süresini yavaşlatmamak (düşük gecikme), olabildiğince az bellek kullanmak, birden çok sunucu/proses arasında paylaşılabilen dağıtık limitleme, limitlenen kullanıcıya net hata göstermek ve yüksek hata toleransı (ör. bir cache sunucusu düşse bile tüm sistem etkilenmemeli).",
+      "key_points": [
+        "Server-side API rate limiter odaklı",
+        "Esnek throttle kuralları (IP, user ID, diğer özellikler)",
+        "Büyük ölçek + dağıtık ortam",
+        "Gereksinimler: doğruluk, düşük gecikme, az bellek, dağıtık, net exception, yüksek fault tolerance",
+        "Ayrı servis mi, kod içinde mi: tasarımcının kararı"
+      ],
+      "analogy": "Bir bina güvenlik sistemi kurmadan önce müşteriye 'kaç kapı, kaç kat, kim girebilir, alarm çalınca kime haber verilsin?' diye sormak gibi.",
+      "visual": "Mülakatçı ile aday arasında konuşma balonları; her cevap bir gereksinim kartına dönüşüp sağdaki 'Gereksinim Panosu'na yapışıyor. 6 kart tamamlanınca pano parlıyor."
+    },
+    {
+      "id": "limiter-placement",
+      "name": "Placement: client, server, middleware — Rate limiter nereye konur?",
+      "explain": "Rate limiter'ı istemcide uygulamak güvenilmezdir: kötü niyetli kişiler istekleri kolayca sahteleyebilir ve istemci kodunun kontrolü genelde bizde değildir. İkinci seçenek API sunucularının içine koymaktır. Üçüncü seçenek ise API sunucularının önüne bir rate limiter middleware yerleştirip istekleri orada süzmektir. Örnekte API saniyede 2 isteğe izin verir; istemci bir saniye içinde 3 istek atarsa ilk ikisi API sunucularına yönlenir, üçüncüsü middleware tarafından kesilir ve HTTP 429 (Too Many Requests) döner.",
+      "key_points": [
+        "Client-side: sahtelenebilir, kontrol bizde değil → güvenilmez",
+        "Server-side: algoritma üzerinde tam kontrol",
+        "Middleware: istekleri API'ye ulaşmadan süzer",
+        "Limit aşımında HTTP 429 Too Many Requests"
+      ],
+      "analogy": "Konser bileti kontrolünü seyircinin kendisine bırakmak (client-side) ile girişe turnike koymak (middleware) arasındaki fark.",
+      "visual": "Üç yerleşim seçeneği yan yana: istemci-içi, sunucu-içi, ortada altıgen 'middleware'. 2 istek/sn senaryosunda 3 istek gönderiliyor; ilk ikisi yeşil yolla API'ye gidiyor, üçüncüsü kırmızı '429' etiketiyle istemciye geri sekiyor."
+    },
+    {
+      "id": "api-gateway",
+      "name": "API gateway — API ağ geçidi",
+      "explain": "Bulutta mikroservislerle çalışan ekipler rate limiting'i çoğu zaman ayrı bir ara katmana, API gateway'e bırakır. Gateway; trafik sınırlamanın yanında SSL sonlandırma, kimlik doğrulama, IP beyaz listesi ve statik içerik sunumu gibi işleri tek noktada toplayan, sağlayıcının yönettiği bir servistir. Bu bölüm için bilmen gereken: gateway, rate limiting yapabilen bir middleware'dir. Limiter'ı kendi sunucu kodunda mı yoksa gateway'de mi çalıştıracağının tek doğru cevabı yoktur; karar ekibin elindeki teknolojiye, mühendis gücüne, önceliklere ve hedeflere bağlıdır. Karar verirken şunlara bak: kullandığın dil ve cache altyapısı sunucu tarafında verimli bir limiter yazmaya elverişli mi; işine uyan algoritmayı özgürce seçebilmek istiyor musun (kendi kodunda tam serbestlik, hazır gateway'de sınırlı seçenek); mimarinde kimlik doğrulama ve IP filtrelemeyi zaten yapan bir gateway var mı (varsa limiter'ın doğal yeri orası); ve sıfırdan limiter servisi yazacak zamanın ve ekibin yoksa ticari bir gateway kiralamak daha akıllıcadır.",
+      "key_points": [
+        "Gateway: rate limiting + SSL termination + auth + IP whitelisting + statik içerik",
+        "Mutlak doğru yok: stack, kaynak, öncelik ve hedefe bağlı",
+        "Kendi implementasyonun → algoritma seçiminde tam kontrol",
+        "3. parti gateway → algoritma seçimi kısıtlı olabilir",
+        "Zaten gateway varsa limiter'ı oraya ekle; mühendis kaynağı azsa ticari gateway"
+      ],
+      "analogy": "Bir alışveriş merkezinin ana girişindeki güvenlik noktası: çanta kontrolü, kimlik kontrolü ve kalabalık sınırlamayı tek kapıda yapar; her mağazanın kendi güvenliğini kurmasına gerek kalmaz.",
+      "visual": "Bir karar ağacı mini oyunu: 'Mikroservis + gateway var mı?', 'Mühendis kaynağı yeterli mi?', 'Özel algoritma gerekiyor mu?' sorularına göre yol 'Gateway'e ekle', 'Ticari gateway', 'Kendi server-side limiter'ın' kutularından birine çıkıyor."
+    },
+    {
+      "id": "token-bucket",
+      "name": "Token bucket — Jeton kovası algoritması",
+      "explain": "Token bucket, basit ve iyi anlaşıldığı için internet şirketlerinde yaygın kullanılan bir algoritmadır; Amazon ve Stripe API isteklerini bununla sınırlar. Önceden tanımlı kapasitesi olan bir kova düşün; bir refiller belirli aralıklarla kovaya jeton koyar, kova dolunca fazla jetonlar taşar ve kaybolur. Her istek bir jeton harcar: istek geldiğinde kovada jeton varsa bir jeton alınır ve istek geçer; yoksa istek düşürülür. İki parametresi vardır: bucket size (kovadaki maksimum jeton) ve refill rate (saniyede eklenen jeton). Kovada jeton kaldıkça istekler geçebildiği için kısa süreli trafik patlamalarına (burst) izin verir.",
+      "key_points": [
+        "Parametreler: bucket size + refill rate",
+        "Her istek 1 jeton tüketir; jeton yoksa istek drop edilir",
+        "Kova doluyken gelen jetonlar taşar",
+        "Artı: kolay implementasyon, bellek verimli, kısa burst'lere izin verir",
+        "Eksi: iki parametreyi doğru ayarlamak zor olabilir",
+        "Kullananlar: Amazon, Stripe; flash sale gibi ani trafik için uygun"
+      ],
+      "analogy": "Otoparktaki jetonlu bariyer: görevli her dakika kutuya birkaç jeton bırakıyor, kutu en fazla 4 jeton alıyor. Jetonu alan araç geçiyor; kutu boşsa bariyer açılmıyor. Kutuda biriken jetonlar sayesinde arka arkaya gelen birkaç araç bekletilmeden geçebiliyor.",
+      "visual": "Üstten jeton düşüren bir refiller borusu, altında kapasitesi 4 olan şeffaf kova. Kova dolunca jetonlar kenardan taşıp yere düşüyor. Soldan gelen her istek kutusu kovadan bir jeton alıp sağa yeşil ok ile geçiyor; jeton yoksa gri olup aşağıya 'drop' kutusuna düşüyor. Zaman çizelgesi: 1:00:00'da 4 jeton, 1 istek → 3; 1:00:05'te 3 istek → 0; 1:00:20'de istek → drop; 1:01:00'da 4 jeton yeniden dolar."
+    },
+    {
+      "id": "bucket-count",
+      "name": "How many buckets? — Kaç kova gerekir?",
+      "explain": "Kova sayısı rate limiting kurallarına bağlıdır. Genellikle farklı API endpoint'leri için ayrı kovalar gerekir: bir kullanıcı saniyede 1 gönderi yapabiliyor, günde 150 arkadaş ekleyebiliyor ve saniyede 5 gönderi beğenebiliyorsa her kullanıcı için 3 kova gerekir. IP bazlı sınırlamada her IP adresine bir kova düşer. Sistem genelinde saniyede en fazla 10.000 isteğe izin veriliyorsa tüm isteklerin paylaştığı tek bir global kova mantıklıdır.",
+      "key_points": [
+        "Endpoint başına ayrı kova (kullanıcı × kural)",
+        "IP bazlı limit → IP başına 1 kova",
+        "Sistem geneli limit (ör. 10.000 istek/sn) → tek global kova",
+        "1 gönderi/sn + 150 arkadaş/gün + 5 beğeni/sn → kullanıcı başına 3 kova"
+      ],
+      "analogy": "Bir spor salonunda her alet için ayrı sıra kartı: koşu bandı, ağırlık, havuz için ayrı kotan var; salonun toplam kapasitesi ise kapıdaki tek sayaçla tutulur.",
+      "visual": "Bir kullanıcı avatarının yanında üç küçük kova (gönderi, arkadaş ekleme, beğeni), her birinin farklı dolma hızı. Altta tüm kullanıcıların paylaştığı büyük 'global' kova. Oyuncu bir kural kartı sürükleyince doğru sayıda kova belirir."
+    },
+    {
+      "id": "leaking-bucket",
+      "name": "Leaking bucket — Sızdıran kova algoritması",
+      "explain": "Leaking bucket, token bucket'a benzer ama istekler sabit bir hızla işlenir; genellikle FIFO (ilk giren ilk çıkar) kuyrukla uygulanır. İstek geldiğinde kuyruk dolu değilse kuyruğa eklenir, doluysa düşürülür. Kuyruktan düzenli aralıklarla istek çekilip işlenir. Parametreleri: bucket size (kuyruk boyutu) ve outflow rate (sabit hızda, genellikle saniyede kaç isteğin işleneceği). Shopify bu yaklaşımı kullanır. Bellek verimlidir ve çıkış hızının sabit olması gereken durumlara uygundur; ancak ani bir trafik patlaması kuyruğu eski isteklerle doldurursa ve bunlar zamanında işlenmezse yeni istekler limitlenir.",
+      "key_points": [
+        "FIFO kuyruk; doluysa yeni istek drop",
+        "Parametreler: bucket (queue) size + outflow rate",
+        "Artı: sınırlı kuyruk sayesinde bellek verimli; sabit çıkış hızı",
+        "Eksi: burst kuyruğu eski isteklerle tıkar, yeni istekler limitlenir",
+        "Eksi: iki parametreyi ayarlamak zor",
+        "Kullanan: Shopify"
+      ],
+      "analogy": "Dibinde küçük delik olan huni: üstten ne kadar hızlı su dökersen dök, alttan hep aynı damla hızıyla akar; huni taşarsa fazlası dökülür.",
+      "visual": "Huni şeklinde kova; içinde sıraya dizilmiş istek kutuları (FIFO). Alttaki delikten metronom ritminde bir kutu düşüp sunucuya gidiyor. Burst geldiğinde kuyruk doluyor ve yeni kutular kenardan dökülüyor; öğrenci çıkış hızının hiç değişmediğini fark etmeli."
+    },
+    {
+      "id": "fixed-window-counter",
+      "name": "Fixed window counter — Sabit pencere sayacı",
+      "explain": "Bu algoritma zaman çizelgesini sabit boyutlu pencerelere böler ve her pencereye bir sayaç atar. Her istek sayacı bir artırır; sayaç önceden belirlenmiş eşiğe ulaştığında yeni pencere başlayana kadar gelen istekler düşürülür. Örnekte pencere 1 saniye ve saniyede en fazla 3 istek var; bir saniyede 3'ten fazla istek gelirse fazlası atılır. Bellek verimlidir, anlaşılması kolaydır ve kotanın pencere sonunda sıfırlanması bazı kullanım senaryolarına uyar. Büyük zayıflığı pencere kenarlarındaki ani yüklerdir (bir sonraki kavram).",
+      "key_points": [
+        "Zaman çizelgesi sabit pencerelere bölünür, her pencereye bir sayaç",
+        "Sayaç eşiğe ulaşınca pencere bitene kadar drop",
+        "Artı: bellek verimli, anlaşılması kolay, pencere sonunda kota sıfırlama bazı işlere uygun",
+        "Eksi: pencere kenarında burst, kotadan fazla isteğin geçmesine yol açar"
+      ],
+      "analogy": "Her saat başı sıfırlanan otopark kapasite tabelası: saat 14:00-15:00 arası 3 araç girebilir; 15:00 olunca sayaç sıfırlanır.",
+      "visual": "Yatay zaman şeridi 1 saniyelik bloklara bölünmüş; her blokta 0'dan 3'e dolan bir sayaç çubuğu. Eşiğe ulaşınca blok kırmızılaşıyor ve o bloktaki sonraki istek noktaları düşüyor; yeni blok başlayınca sayaç yeşil sıfırdan başlıyor."
+    },
+    {
+      "id": "window-edge-burst",
+      "name": "Window edge burst — Pencere kenarı patlaması",
+      "explain": "Fixed window counter'ın en büyük sorunu pencere sınırlarında yaşanır. Dakikada 5 istek limiti olan ve kotası tam dakika başlarında sıfırlanan bir sistem düşün. 2:00:00–2:01:00 arasında 5 istek, 2:01:00–2:02:00 arasında 5 istek daha gelirse her pencere kendi içinde kurala uyar. Ancak istekler pencere sınırının iki yanına yığılırsa 2:00:30–2:01:30 arasındaki bir dakikalık dilimde 10 istek geçer; bu izin verilenin iki katıdır. Sliding window algoritmaları bu sorunu çözmek için doğmuştur.",
+      "key_points": [
+        "Pencere sınırına yığılan istekler iki pencerenin kotasını birlikte kullanır",
+        "5/dk limitte, kayan bir 1 dakikalık dilimde 10 istek geçebilir (2x)",
+        "Sliding window log ve sliding window counter bu açığı kapatmak için kullanılır"
+      ],
+      "analogy": "Gece yarısı sıfırlanan günlük para çekme limiti: 23:59'da limitin tamamını, 00:01'de yine tamamını çekersen iki dakikada iki günlük limiti kullanmış olursun.",
+      "visual": "2:00 ve 2:01 dakikaları iki blok; isteklerin 2:00:30 sonrası ve 2:01:30 öncesi yoğunlaştığı gösteriliyor. Üzerinde sürüklenebilir 1 dakikalık şeffaf 'kayan pencere' var; oyuncu pencereyi 2:00:30–2:01:30'a getirince içindeki sayaç 10'u gösterip alarm çalıyor."
+    },
+    {
+      "id": "sliding-window-log",
+      "name": "Sliding window log — Kayan pencere günlüğü",
+      "explain": "Bu algoritma her isteğin zaman damgasını (timestamp) tutar; veriler genelde Redis sorted set gibi bir cache'te saklanır. Yeni istek geldiğinde önce mevcut pencerenin başlangıcından eski olan tüm timestamp'ler silinir, sonra yeni isteğin timestamp'i log'a eklenir. Log boyutu izin verilen sayıya eşit veya küçükse istek kabul edilir, değilse reddedilir; dikkat: reddedilen isteğin timestamp'i log'da kalır. Dakikada 2 istek örneği: 1:00:01 (log boş, kabul), 1:00:30 (boyut 2, kabul), 1:00:50 (boyut 3, red ama log'da kalıyor), 1:01:40 ([1:00:40, 1:01:40) aralığı geçerli; 1:00:01 ve 1:00:30 silinir, boyut 2, kabul). Her kayan pencerede limit asla aşılmaz, çok doğrudur; ama reddedilen isteklerin timestamp'leri bile bellekte tutulduğu için çok bellek tüketir.",
+      "key_points": [
+        "Her isteğin timestamp'i log'da (ör. Redis sorted set) tutulur",
+        "Adımlar: eski timestamp'leri sil → yenisini ekle → boyut ≤ limit ise kabul",
+        "Reddedilen isteğin timestamp'i de log'da kalır",
+        "Artı: çok doğru, hiçbir kayan pencerede limit aşılmaz",
+        "Eksi: yüksek bellek tüketimi",
+        "Gerçekte Linux timestamp tutulur; örnekte okunabilir saat kullanıldı"
+      ],
+      "analogy": "Kapıdaki bekçinin defteri: her gelenin giriş saatini yazar, son bir saatten eski satırların üstünü çizer, defterde limitin üstünde isim varsa yeni geleni almaz; ama geri çevirdiği kişinin saatini de deftere yazmış olur.",
+      "visual": "Dikey bir log listesi; yeni timestamp alttan eklenir. Kayan pencere çerçevesi zaman çizgisinde ilerledikçe çerçeve dışına düşen timestamp'ler soluklaşıp siliniyor. Reddedilen 1:00:50 kırmızı ama listede kalıyor; bellek göstergesi her eklemede artıyor."
+    },
+    {
+      "id": "sliding-window-counter",
+      "name": "Sliding window counter — Kayan pencere sayacı",
+      "explain": "Fixed window counter ile sliding window log'u birleştiren hibrit bir yaklaşımdır (kitapta iki implementasyondan biri anlatılır). Kayan penceredeki istek sayısı şöyle tahmin edilir: mevcut penceredeki istekler + önceki penceredeki istekler × kayan pencerenin önceki pencereyle örtüşme oranı. Dakikada 7 istek limiti, önceki dakikada 5, mevcut dakikada 3 istek ve yeni istek mevcut dakikanın %30'unda geldiyse örtüşme %70'tir: 3 + 5 × 0.7 = 6.5. Kullanım senaryosuna göre yukarı veya aşağı yuvarlanabilir; örnekte aşağı yuvarlanıp 6 olur, 7'den küçük olduğu için istek geçer, ama bir istek daha gelirse limite ulaşılır. Trafiği yumuşatır ve bellek verimlidir; ancak önceki penceredeki isteklerin eşit dağıldığını varsaydığı için bir yaklaşıklıktır ve sadece çok katı olmayan geriye bakış pencereleri için uygundur. Cloudflare'in deneylerinde 400 milyon istekte yalnızca %0.003'ü yanlışlıkla izin verilmiş ya da limitlenmiştir.",
+      "key_points": [
+        "Formül: current + previous × overlap oranı",
+        "Örnek: 3 + 5 × 0.7 = 6.5 → aşağı yuvarla 6 < 7 → kabul",
+        "Artı: ani yükleri yumuşatır (önceki pencerenin ortalamasına dayanır), bellek verimli",
+        "Eksi: yaklaşık sonuç; önceki penceredeki isteklerin eşit dağıldığını varsayar",
+        "Cloudflare: 400 milyon istekte %0.003 hata"
+      ],
+      "analogy": "Ortalama hız kontrolü yapan radar: geçen kilometredeki hızının bir kısmını ve şu anki kilometredeki hızını harmanlayarak 'yaklaşık' hızını hesaplar; çok nadiren yanılır ama defter tutmaktan çok daha ucuzdur.",
+      "visual": "İki bitişik dakika bloğu: önceki (5 istek, gri), mevcut (3 istek, mavi). Üzerinde 1 dakikalık kayan çerçeve; çerçeve %30 noktasına sürüklendikçe önceki bloğun %70'i vurgulanıyor ve ekranda canlı formül güncelleniyor: 3 + 5 × 0.70 = 6.5 → 6. Limit çizgisi 7'de."
+    },
+    {
+      "id": "redis-counter-architecture",
+      "name": "High-level architecture with Redis — Sayaçlar nerede tutulur?",
+      "explain": "Tüm algoritmaların temel fikri aynıdır: aynı kullanıcıdan, IP'den vb. kaç istek geldiğini tutan bir sayaç; sayaç limiti aşarsa istek reddedilir. Sayaçları veritabanında tutmak disk erişimi yavaş olduğu için kötü fikirdir. Hızlı olduğu ve zaman tabanlı expiration desteklediği için in-memory cache seçilir; Redis popüler bir seçenektir ve iki komut sunar: INCR sayacı 1 artırır, EXPIRE sayaca bir zaman aşımı koyar ve süre dolunca sayaç otomatik silinir. Akış: istemci isteği rate limiting middleware'e gönderir; middleware Redis'teki ilgili kovadan sayacı çekip limitin dolup dolmadığına bakar; doluysa istek reddedilir, dolmadıysa istek API sunucularına iletilir ve sayaç artırılıp Redis'e geri yazılır.",
+      "key_points": [
+        "Sayaç: kullanıcı/IP başına istek sayısı",
+        "DB değil in-memory cache: disk yavaş, cache hızlı ve TTL destekli",
+        "Redis INCR: sayacı 1 artır",
+        "Redis EXPIRE: sayaca timeout koy, süre dolunca otomatik sil"
+      ],
+      "analogy": "Kapıdaki bekçinin sayaçlı tıkırtı aleti (clicker): her girişte bir tıklar, saat dolunca sıfırlanır. Defteri arşiv odasına gidip yazmaktan (disk) çok daha hızlıdır.",
+      "visual": "İstemci → altıgen middleware → kırmızı Redis kutusu → API sunucuları. Redis'te 'user:42 → 3 (TTL 37s)' gibi canlı bir kart; INCR ile sayı artıyor, TTL geri sayıyor, sıfıra inince kart buharlaşıyor."
+    },
+    {
+      "id": "rate-limiting-rules",
+      "name": "Rate limiting rules — Limit kuralları",
+      "explain": "Lyft'in açık kaynak rate limiting bileşenindeki kurallar iyi bir örnektir. Kurallar bir domain, bir descriptor anahtar/değer çifti ve bir rate_limit (unit ve requests_per_unit) ile tanımlanır. Örnek 1: domain messaging, key message_type, value marketing, unit day, requests_per_unit 5 → günde en fazla 5 pazarlama mesajı. Örnek 2: domain auth, key auth_type, value login, unit minute, requests_per_unit 5 → bir dakikada en fazla 5 login denemesi. Kurallar genelde konfigürasyon dosyalarına yazılır ve diskte saklanır.",
+      "key_points": [
+        "Yapı: domain + descriptors (key, value) + rate_limit (unit, requests_per_unit)",
+        "messaging / marketing → 5 / gün",
+        "auth / login → 5 / dakika",
+        "Kurallar konfigürasyon dosyasında, diskte saklanır"
+      ],
+      "analogy": "Apartman yönetim kurulu kararları: 'Asansör eşya taşıma için günde 5 kez, ziyaretçi zili dakikada 5 kez.' Kurallar panoya asılı, bekçi de panoya bakarak uygular.",
+      "visual": "YAML benzeri kural kartları; oyuncu domain, key, value, unit, requests_per_unit alanlarını seçerek kart oluşturur. Kart kaydedildiğinde disk ikonuna kayar, ardından worker'lar onu cache'e kopyalar."
+    },
+    {
+      "id": "exceeding-limit",
+      "name": "Exceeding the rate limit — Limit aşıldığında ne olur?",
+      "explain": "Bir istek limitlendiğinde API istemciye HTTP 429 (too many requests) döner. Kullanım senaryosuna göre limitlenen istekler daha sonra işlenmek üzere kuyruğa da alınabilir. Örneğin sistem aşırı yük nedeniyle bazı siparişleri limitlediyse bu siparişler kaybedilmeden saklanıp sonra işlenebilir. Detaylı tasarımda bu iki seçenek açıkça görünür: istek ya düşürülür ya da mesaj kuyruğuna iletilir.",
+      "key_points": [
+        "Varsayılan: HTTP 429 Too Many Requests",
+        "Seçenek 1: isteği düşür (drop)",
+        "Seçenek 2: kuyruğa koy, sonra işle (ör. siparişler)"
+      ],
+      "analogy": "Dolu bir restoranda garson ya 'bugün yer yok' der (drop) ya da adını bekleme listesine yazar (kuyruk).",
+      "visual": "Kırmızı 429 oku istemciye dönerken istek kutusu iki yoldan birine gider: damla şeklinde 'düşürüldü' ikonu ya da üç zarflı mesaj kuyruğu. Oyuncu istek türüne (sipariş / spam) göre yolu seçer."
+    },
+    {
+      "id": "rate-limit-headers",
+      "name": "Rate limiter headers — Limit bilgi başlıkları",
+      "explain": "İstemci limitlendiğini ve limitlenmeden önce kaç isteği kaldığını HTTP yanıt header'larından öğrenir. X-Ratelimit-Remaining: penceredeki kalan izinli istek sayısı. X-Ratelimit-Limit: istemcinin pencere başına yapabileceği çağrı sayısı. X-Ratelimit-Retry-After: limitlenmeden tekrar istek atabilmek için beklenmesi gereken saniye. Kullanıcı çok fazla istek gönderdiğinde 429 hatası ve X-Ratelimit-Retry-After header'ı birlikte döner.",
+      "key_points": [
+        "X-Ratelimit-Remaining: kalan istek hakkı",
+        "X-Ratelimit-Limit: pencere başına toplam hak",
+        "X-Ratelimit-Retry-After: kaç saniye beklemeli",
+        "Limit aşımında: 429 + X-Ratelimit-Retry-After"
+      ],
+      "analogy": "Oyun salonundaki jeton makinesinin ekranı: 'Kalan hak: 2 / Toplam: 10 / Yeni hak için: 30 sn'.",
+      "visual": "Her yanıtta istemcinin yanında küçük bir HUD: Limit, Remaining (azalan çubuk) ve 429 geldiğinde geri sayım yapan Retry-After saati."
+    },
+    {
+      "id": "detailed-design",
+      "name": "Detailed design — Detaylı mimari",
+      "explain": "Detaylı tasarımda kurallar diskte saklanır; worker'lar kuralları sık sık diskten çekip cache'e koyar. İstemci isteği önce rate limiter middleware'e gider. Middleware kuralları cache'ten yükler, sayaçları ve son istek timestamp'ini Redis'ten çeker. Buna göre karar verir: istek limitlenmediyse API sunucularına iletilir; limitlendiyse istemciye 429 döner ve istek ya düşürülür ya da kuyruğa yönlendirilir.",
+      "key_points": [
+        "Kurallar: disk → worker'lar → cache (cached rules)",
+        "Middleware: kuralları cache'ten, sayaç + son timestamp'i Redis'ten okur",
+        "Geçerse → API sunucuları",
+        "Limitlenirse → 429 + drop veya message queue"
+      ],
+      "analogy": "Bekçi her sabah yönetimin kural defterinin fotokopisini cebine koyar (cache), giriş sayacını ise ortak tabeladan (Redis) okur.",
+      "visual": "Bileşen diyagramı: Rules (disk) → Workers → Cache; Client → Rate limiter middleware ↔ Cache, ↔ Redis; yeşil 'success' oku API Servers'a; kırmızı 'rate limited' kolu istemciye 429 ile dönüp iki kesikli seçeneğe (Request dropped / Message queue) ayrılıyor."
+    },
+    {
+      "id": "race-condition",
+      "name": "Race condition — Yarış durumu",
+      "explain": "Rate limiter yüksek seviyede şöyle çalışır: Redis'ten sayacı oku, (sayaç + 1) eşiği aşıyor mu bak, aşmıyorsa sayacı Redis'te 1 artır. Yoğun eşzamanlı ortamda bu oku-kontrol et-yaz dizisi bozulabilir. Sayaç 3 iken iki istek, ikisi de geri yazmadan önce değeri okursa her biri birbirinden habersiz 4 yazar; doğru değer 5 olmalıyken 4 kalır ve limit delinir. En bariz çözüm kilit (lock) kullanmaktır ama sistemi ciddi şekilde yavaşlatır. Yaygın iki strateji: Lua script ve Redis'in sorted set veri yapısı.",
+      "key_points": [
+        "Oku → kontrol et → yaz dizisi atomik değilse güncellemeler kaybolur",
+        "Örnek: sayaç 3, iki eşzamanlı istek → 5 yerine 4",
+        "Lock: çalışır ama sistemi yavaşlatır",
+        "Tercih edilen: Lua script veya Redis sorted set"
+      ],
+      "analogy": "İki kasiyer aynı anda raftaki son ürün sayısına bakıp '3 kalmış, bir tane satıyorum' diyerek tabelaya ikisi de 2 yazar; aslında 1 kalmıştır.",
+      "visual": "İki thread şeridi paralel ilerliyor: ikisi de Redis'ten '3' okuyor (aynı anda iki ok), ikisi de '4' yazıyor; tabelada 4, gerçek sayaçta 5 olması gereken hayalet değer kırmızı yanıp sönüyor. 'Lua script' anahtarı açılınca okuma-yazma tek atomik blok olarak birleşip sonuç 5'e düzeliyor."
+    },
+    {
+      "id": "synchronization-issue",
+      "name": "Synchronization issue — Senkronizasyon sorunu",
+      "explain": "Milyonlarca kullanıcıya hizmet verirken tek limiter sunucusu darboğaz olur ve birden fazlasına geçersin; işte o an limiter'ların aynı sayacı görmesi gerekir. Web katmanı durumsuz (stateless) olduğu için bir istemcinin ardışık istekleri farklı limiter'lara düşebilir. Limiter'lar bilgi paylaşmıyorsa, örneğin limiter 1 istemci 2'nin limiter 2 üzerinden yaptığı isteklerden habersiz kalır ve kota fiilen delinir. İstemciyi hep aynı limiter'a bağlayan sticky session ilk akla gelen çözümdür ama ölçeklemeyi ve esnekliği öldürdüğü için önerilmez. Daha sağlıklı yol, tüm limiter'ların sayaçları Redis gibi ortak, merkezi bir veri deposunda tutmasıdır.",
+      "key_points": [
+        "Birden çok limiter → paylaşılan durum gerekir",
+        "Stateless web katmanı: istemci farklı limiter'lara düşebilir",
+        "Sticky session: ölçeklenmez, esnek değil → önerilmez",
+        "Çözüm: merkezi veri deposu (Redis)"
+      ],
+      "analogy": "İki kapısı olan bir stadyumda her kapı görevlisinin kendi defteri varsa, biri bir kapıdan diğerinden girerek kotayı iki kez kullanır; ortak bir dijital sayaç bu açığı kapatır.",
+      "visual": "Solda: iki limiter, her birinin kendi küçük sayaç kutusu; istemci 2 ok ile limiter 1'e kayınca kutuda 'kayıt yok' uyarısı. Sağda: her iki limiter ortadaki tek Redis'e bağlı; istemci hangi limiter'a giderse gitsin sayaç tutarlı artıyor."
+    },
+    {
+      "id": "performance-optimization",
+      "name": "Performance optimization — Performans iyileştirme",
+      "explain": "İki iyileştirme alanı vardır. Birincisi çoklu veri merkezi kurulumu: veri merkezinden uzak kullanıcılar için gecikme yüksektir; bulut sağlayıcıları dünya çapında birçok edge sunucu lokasyonu kurar (ör. 20 Mayıs 2020 itibarıyla Cloudflare'in 194 coğrafi edge sunucusu vardı) ve trafik otomatik olarak en yakın edge'e yönlenir. İkincisi, veriyi eventual consistency modeliyle senkronize etmektir; bu model Bölüm 6'da (key-value store) ayrıntılı anlatılır.",
+      "key_points": [
+        "Çoklu veri merkezi / edge lokasyonları → düşük gecikme",
+        "Trafik en yakın edge sunucuya otomatik yönlenir",
+        "Cloudflare: 194 edge sunucu (5/20 2020 itibarıyla)",
+        "Limiter'lar arası veri: eventual consistency ile senkronize"
+      ],
+      "analogy": "Zincir kafenin her mahallede şubesi olması: müşteri en yakın şubeye gider; şubelerin stok bilgisi gün içinde zamanla eşitlenir.",
+      "visual": "Dönen bir dünya küresi (Three.js) üzerinde edge noktaları; kullanıcı noktalarından en yakın edge'e kısa ışık çizgileri. Edge'ler arasında gecikmeli, dalga dalga yayılan senkronizasyon darbeleri (eventual consistency)."
+    },
+    {
+      "id": "monitoring",
+      "name": "Monitoring — İzleme ve ayar",
+      "explain": "Limiter'ı canlıya almak işin yarısıdır; gerçekten işe yarayıp yaramadığını görmek için veri toplaman gerekir. İki soruya cevap ararsın: seçtiğin algoritma doğru davranıyor mu ve yazdığın kurallar doğru ayarlanmış mı? Kurallar fazla sıkıysa meşru kullanıcıların istekleri de kesilir; o zaman eşikleri biraz gevşetirsin. Kampanya ya da flash sale gibi ani trafik sıçramalarında limiter işe yaramaz hâle geliyorsa, patlamalı trafiği tolere edebilen bir algoritmaya geçmek mantıklıdır; bölüm bu iş için token bucket'ı önerir.",
+      "key_points": [
+        "İzle: algoritmanın etkinliği + kuralların etkinliği",
+        "Çok katı kural → geçerli istekler düşer → gevşet",
+        "Flash sale'de etkisizlik → burst destekleyen algoritma (token bucket)"
+      ],
+      "analogy": "Trafik ışıklarının süresini kavşaktaki kamera verilerine bakarak ayarlamak: yayalar çok bekliyorsa yeşil süre uzatılır.",
+      "visual": "Dashboard: 'Geçerli istek drop oranı' ve 'Limitlenen bot oranı' grafikleri. Oyuncu kural sıkılığı slider'ını oynatınca iki grafik zıt yönde hareket eder; flash sale olayı geldiğinde algoritma değiştirme butonu yanıp söner."
+    },
+    {
+      "id": "hard-vs-soft",
+      "name": "Hard vs soft rate limiting — Katı ve esnek sınırlama",
+      "explain": "Wrap-up'ta değinilebilecek bir konu: hard rate limiting'de istek sayısı eşiği asla aşamaz. Soft rate limiting'de ise istekler kısa bir süre için eşiği aşabilir. Hangisinin seçileceği iş ihtiyacına bağlıdır.",
+      "key_points": [
+        "Hard: eşik kesinlikle aşılamaz",
+        "Soft: kısa süreli eşik aşımına izin verilir"
+      ],
+      "analogy": "Hard: asansörün ağırlık sensörü, 1 kilo fazlada kapı kapanmaz. Soft: otobüs şoförünün yoğun saatte birkaç kişiyi fazla alması.",
+      "visual": "İki sayaç: hard olanı eşikte duvar gibi duruyor; soft olanı eşiği kısa süreli turuncu bölgede aşıp sonra geri iniyor."
+    },
+    {
+      "id": "rate-limiting-layers",
+      "name": "Rate limiting at different layers (OSI) — Farklı katmanlarda sınırlama",
+      "explain": "Bu bölümde rate limiting yalnızca uygulama seviyesinde (HTTP, OSI katman 7) ele alındı. Başka katmanlarda da uygulanabilir; örneğin Iptables ile IP adreslerine göre (IP, katman 3) sınırlama yapılabilir. OSI modelinin 7 katmanı: 1 Physical, 2 Data link, 3 Network, 4 Transport, 5 Session, 6 Presentation, 7 Application.",
+      "key_points": [
+        "Bu bölüm: katman 7 (HTTP/application)",
+        "Iptables ile katman 3 (IP) sınırlaması mümkün",
+        "OSI: 1 Physical, 2 Data link, 3 Network, 4 Transport, 5 Session, 6 Presentation, 7 Application"
+      ],
+      "analogy": "Bir binaya girişi hem site kapısında plakaya göre (katman 3) hem de daire kapısında kimliğe göre (katman 7) kontrol etmek.",
+      "visual": "7 katmanlı şeffaf bir kule (Three.js); istek paketleri yukarı tırmanıyor. Katman 3'te IP filtresi (Iptables), katman 7'de HTTP rate limiter kalkanı yanıyor."
+    },
+    {
+      "id": "client-best-practices",
+      "name": "Avoid being rate limited — İstemci tarafı iyi pratikler",
+      "explain": "İstemciyi limitlenmemek için iyi pratiklerle tasarla: sık API çağrısını önlemek için istemci tarafı cache kullan; limiti öğren ve kısa sürede çok fazla istek gönderme; istemcinin hatalardan zarifçe toparlanabilmesi için exception ve hataları yakalayan kod ekle; retry mantığına yeterli back off (geri çekilme) süresi koy.",
+      "key_points": [
+        "Client cache ile tekrar eden çağrıları azalt",
+        "Limiti bil, kısa sürede istek yağdırma",
+        "Exception/hata yakalama ile zarif toparlanma",
+        "Retry'larda yeterli back off süresi"
+      ],
+      "analogy": "Kalabalık bir bankada sırayı her saniye 'sıra bende mi?' diye sormak yerine numaranı alıp ekranı izlemek ve reddedilince biraz bekleyip yeniden denemek.",
+      "visual": "İstemci karakteri iki modda: 'aceleci' modda istek yağdırıp 429 duvarına çarpıyor; 'akıllı' modda cache'ten cevap alıyor, 429 alınca geri sayım (back off) bekleyip başarıyla tekrar deniyor."
+    }
+  ],
+  "flows": [
+    {
+      "name": "High-level request flow (Redis sayaçlı)",
+      "steps": [
+        "İstemci isteği rate limiting middleware'e gönderir.",
+        "Middleware, Redis'teki ilgili kovadan (kullanıcı/IP anahtarı) sayacı çeker.",
+        "Middleware limitin dolup dolmadığını kontrol eder.",
+        "Limit dolduysa istek reddedilir (HTTP 429).",
+        "Limit dolmadıysa istek API sunucularına iletilir; aynı anda sayaç INCR ile artırılıp Redis'e yazılır (EXPIRE ile pencere sonunda silinir)."
+      ]
+    },
+    {
+      "name": "Detailed design flow",
+      "steps": [
+        "Kurallar konfigürasyon dosyası olarak diskte saklanır.",
+        "Worker'lar kuralları diskten sık sık çekip cache'e (cached rules) koyar.",
+        "İstemcinin isteği önce rate limiter middleware'e ulaşır.",
+        "Middleware kuralları cache'ten yükler.",
+        "Middleware sayaçları ve son istek timestamp'ini Redis'ten çeker.",
+        "Limitlenmediyse: istek API sunucularına iletilir (success).",
+        "Limitlendiyse: istemciye 429 too many requests (+ X-Ratelimit-Retry-After) döner.",
+        "Limitlenen istek ya düşürülür (option 1) ya da mesaj kuyruğuna gönderilir (option 2)."
+      ]
+    },
+    {
+      "name": "Token bucket request handling",
+      "steps": [
+        "Refiller, belirlenen aralıklarla kovaya jeton ekler; kova doluysa fazlası taşar.",
+        "İstek gelir; kovada yeterli jeton var mı kontrol edilir.",
+        "Varsa bir jeton alınır ve istek iletilir.",
+        "Yoksa istek düşürülür."
+      ]
+    },
+    {
+      "name": "Leaking bucket request handling",
+      "steps": [
+        "İstek gelir; FIFO kuyruğun dolu olup olmadığı kontrol edilir.",
+        "Dolu değilse istek kuyruğa eklenir.",
+        "Doluysa istek düşürülür.",
+        "İşleyici kuyruktan sabit aralıklarla (outflow rate) istek çekip işler."
+      ]
+    },
+    {
+      "name": "Sliding window log request handling",
+      "steps": [
+        "Yeni istek geldiğinde, mevcut pencerenin başlangıcından eski timestamp'ler log'dan (Redis sorted set) silinir.",
+        "Yeni isteğin timestamp'i log'a eklenir.",
+        "Log boyutu izin verilen sayıdan küçük veya eşitse istek kabul edilir.",
+        "Değilse istek reddedilir (timestamp log'da kalır)."
+      ]
+    },
+    {
+      "name": "Race condition (bozuk) akışı",
+      "steps": [
+        "Redis'te sayaç = 3.",
+        "İstek A sayacı okur: 3.",
+        "İstek B, A yazmadan önce sayacı okur: 3.",
+        "A: 3+1 eşiği aşmıyor → 4 yazar.",
+        "B: 3+1 eşiği aşmıyor → 4 yazar.",
+        "Sonuç: sayaç 4 (doğrusu 5); çözüm Lua script veya sorted set ile atomik işlem."
+      ]
+    }
+  ],
+  "numbers": [
+    {
+      "label": "Örnek kural: gönderi",
+      "value": "Kullanıcı başına saniyede en fazla 2 gönderi",
+      "note": "Kullanıcı bazlı limit örneği."
+    },
+    {
+      "label": "Örnek kural: hesap açma",
+      "value": "Aynı IP'den günde en fazla 10 hesap",
+      "note": "IP bazlı limit örneği."
+    },
+    {
+      "label": "Örnek kural: ödül",
+      "value": "Aynı cihazdan haftada en fazla 5 ödül talebi",
+      "note": "Cihaz bazlı limit örneği."
+    },
+    {
+      "label": "Twitter limiti",
+      "value": "3 saatte 300 tweet",
+      "note": "Büyük şirketlerin API'lerinde rate limiting'in yaygınlığına örnek."
+    },
+    {
+      "label": "Google Docs API okuma limiti",
+      "value": "Kullanıcı başına 60 saniyede 300 okuma isteği",
+      "note": "Varsayılan limit örneği."
+    },
+    {
+      "label": "Middleware örneği",
+      "value": "2 istek/sn limit, 3 istek → 3. istek 429",
+      "note": "Middleware'in fazla isteği API'ye ulaşmadan kestiğini gösterir."
+    },
+    {
+      "label": "HTTP durum kodu",
+      "value": "429 Too Many Requests",
+      "note": "Limitlenen isteğe dönülen standart kod."
+    },
+    {
+      "label": "Token bucket örneği (Şekil 4-4)",
+      "value": "Kapasite 4, refiller saniyede 2 jeton",
+      "note": "Kova dolunca fazla jetonlar taşar."
+    },
+    {
+      "label": "Token bucket örneği (Şekil 4-6)",
+      "value": "Kapasite 4, dakikada 4 jeton refill; 1:00:00 → 1 istek (3 kalır), 1:00:05 → 3 istek (0 kalır), 1:00:20 → drop, 1:01:00 → 4 jeton",
+      "note": "Tüketim, drop ve yeniden dolumu adım adım gösterir."
+    },
+    {
+      "label": "Kova sayısı örneği",
+      "value": "1 gönderi/sn + 150 arkadaş/gün + 5 beğeni/sn → kullanıcı başına 3 kova",
+      "note": "Endpoint başına ayrı kova gerekir."
+    },
+    {
+      "label": "Global kova",
+      "value": "Sistem geneli 10.000 istek/sn",
+      "note": "Tüm isteklerin paylaştığı tek kova mantıklı."
+    },
+    {
+      "label": "Fixed window örneği",
+      "value": "Pencere 1 sn, en fazla 3 istek/sn",
+      "note": "Pencere başına sayaç mantığı."
+    },
+    {
+      "label": "Pencere kenarı problemi",
+      "value": "5 istek/dk limitte 2:00:30–2:01:30 arasında 10 istek (2x)",
+      "note": "Fixed window'un temel zaafı."
+    },
+    {
+      "label": "Sliding window log örneği",
+      "value": "2 istek/dk; 1:00:01 ✓, 1:00:30 ✓, 1:00:50 ✗, 1:01:40 ✓ (geçerli aralık [1:00:40, 1:01:40))",
+      "note": "Silme-ekleme-karşılaştırma sırasını ve reddedilen timestamp'in log'da kaldığını gösterir."
+    },
+    {
+      "label": "Sliding window counter formülü",
+      "value": "current + previous × overlap = 3 + 5 × 0.7 = 6.5 → 6 (< 7, kabul)",
+      "note": "Limit 7/dk, istek mevcut dakikanın %30'unda. (Kitapta '0.7%' yazımı bir dizgi hatasıdır; oran %70 yani 0.7'dir.)"
+    },
+    {
+      "label": "Cloudflare deneyi",
+      "value": "400 milyon istekte %0.003 hatalı karar",
+      "note": "Sliding window counter yaklaşıklığının pratikte küçük hata ürettiğini gösterir."
+    },
+    {
+      "label": "Lyft kural örnekleri",
+      "value": "Pazarlama mesajı: 5/gün; login: 5/dakika",
+      "note": "Kural formatı: domain, descriptor key/value, unit, requests_per_unit."
+    },
+    {
+      "label": "Race condition örneği",
+      "value": "Sayaç 3 + iki eşzamanlı istek → 4 yazılır, doğrusu 5",
+      "note": "Atomik olmayan oku-yaz dizisinin limiti nasıl deldiğini gösterir."
+    },
+    {
+      "label": "Cloudflare edge sunucuları",
+      "value": "194 (5/20 2020 itibarıyla)",
+      "note": "Çoklu veri merkezi / edge ile gecikmeyi azaltma örneği."
+    },
+    {
+      "label": "OSI katmanları",
+      "value": "7 katman; HTTP = katman 7, IP = katman 3",
+      "note": "Iptables ile katman 3'te IP bazlı limit mümkündür."
+    }
+  ],
+  "tradeoffs": [
+    {
+      "topic": "Rate limiter'ın konumu",
+      "options": [
+        {
+          "name": "Client-side",
+          "pros": [
+            "Sunucuya ek yük getirmez"
+          ],
+          "cons": [
+            "İstekler kolayca sahtelenebilir",
+            "İstemci implementasyonu üzerinde kontrol yok"
+          ]
+        },
+        {
+          "name": "Server-side (API sunucusunda)",
+          "pros": [
+            "Algoritma üzerinde tam kontrol",
+            "Mevcut dil/cache ile özelleştirilebilir"
+          ],
+          "cons": [
+            "Geliştirmesi zaman ve mühendislik kaynağı ister"
+          ]
+        },
+        {
+          "name": "Middleware / API gateway",
+          "pros": [
+            "İstekleri API sunucularına ulaşmadan keser",
+            "Gateway zaten auth, SSL termination, IP whitelisting yapıyorsa doğal yer",
+            "Ticari gateway mühendislik kaynağı az olan ekiplere hız kazandırır"
+          ],
+          "cons": [
+            "3. parti gateway'de algoritma seçimi kısıtlı olabilir"
+          ]
+        }
+      ],
+      "verdict": "Mutlak cevap yok: teknoloji yığını, mühendislik kaynakları, öncelikler ve hedeflere göre seç. Mikroservis + gateway varsa oraya ekle; özel algoritma gerekiyorsa server-side; kaynak yoksa ticari gateway. Client-side tek başına asla güvenilir değil."
+    },
+    {
+      "topic": "Rate limiting algoritması seçimi",
+      "options": [
+        {
+          "name": "Token bucket",
+          "pros": [
+            "Kolay",
+            "Bellek verimli",
+            "Kısa burst'lere izin verir"
+          ],
+          "cons": [
+            "Bucket size ve refill rate'i ayarlamak zor"
+          ]
+        },
+        {
+          "name": "Leaking bucket",
+          "pros": [
+            "Bellek verimli (sınırlı kuyruk)",
+            "Sabit çıkış hızı"
+          ],
+          "cons": [
+            "Burst kuyruğu eski isteklerle doldurur, yeniler limitlenir",
+            "İki parametreyi ayarlamak zor"
+          ]
+        },
+        {
+          "name": "Fixed window counter",
+          "pros": [
+            "Bellek verimli",
+            "Anlaşılması kolay",
+            "Pencere sonunda kota sıfırlama bazı işlere uyar"
+          ],
+          "cons": [
+            "Pencere kenarında kotanın 2 katına kadar istek geçebilir"
+          ]
+        },
+        {
+          "name": "Sliding window log",
+          "pros": [
+            "Çok doğru; hiçbir kayan pencerede limit aşılmaz"
+          ],
+          "cons": [
+            "Çok bellek tüketir; reddedilen isteklerin timestamp'i bile saklanır"
+          ]
+        },
+        {
+          "name": "Sliding window counter",
+          "pros": [
+            "Trafik ani yüklerini yumuşatır",
+            "Bellek verimli"
+          ],
+          "cons": [
+            "Yaklaşık sonuç; önceki pencerede eşit dağılım varsayımı; yalnızca çok katı olmayan pencereler için"
+          ]
+        }
+      ],
+      "verdict": "Burst'e izin vermek (flash sale) → token bucket. Sabit işleme hızı → leaking bucket. Basitlik ve pencere başında sıfırlama → fixed window. Kesin doğruluk ve bellek sorun değilse → sliding window log. Doğruluk/bellek dengesi → sliding window counter."
+    },
+    {
+      "topic": "Sayaç depolama yeri",
+      "options": [
+        {
+          "name": "Veritabanı",
+          "pros": [
+            "Kalıcı"
+          ],
+          "cons": [
+            "Disk erişimi yavaş; düşük gecikme gereksinimini bozar"
+          ]
+        },
+        {
+          "name": "In-memory cache (Redis)",
+          "pros": [
+            "Hızlı",
+            "Zaman tabanlı expiration (EXPIRE)",
+            "INCR ile sayaç artırma"
+          ],
+          "cons": [
+            "Cache sunucusu düşmesine karşı hata toleransı düşünülmeli"
+          ]
+        }
+      ],
+      "verdict": "Sayaçlar için in-memory cache (Redis) seçilir."
+    },
+    {
+      "topic": "Race condition çözümü",
+      "options": [
+        {
+          "name": "Lock",
+          "pros": [
+            "En bariz çözüm, doğruluk sağlar"
+          ],
+          "cons": [
+            "Sistemi ciddi şekilde yavaşlatır"
+          ]
+        },
+        {
+          "name": "Lua script / Redis sorted set",
+          "pros": [
+            "Yaygın kullanılan, kilitsiz stratejiler",
+            "Performansı korur"
+          ],
+          "cons": [
+            "Ek uygulama karmaşıklığı (detaylar referanslarda)"
+          ]
+        }
+      ],
+      "verdict": "Kilit yerine Lua script veya sorted set tercih edilir."
+    },
+    {
+      "topic": "Birden çok rate limiter sunucusunda senkronizasyon",
+      "options": [
+        {
+          "name": "Sticky session",
+          "pros": [
+            "İstemci hep aynı limiter'a gider, durum yerel kalır"
+          ],
+          "cons": [
+            "Ölçeklenebilir değil",
+            "Esnek değil"
+          ]
+        },
+        {
+          "name": "Merkezi veri deposu (Redis)",
+          "pros": [
+            "Tüm limiter'lar aynı sayacı görür",
+            "Stateless web katmanıyla uyumlu"
+          ],
+          "cons": [
+            "Merkezi depoya ağ erişimi gerekir"
+          ]
+        }
+      ],
+      "verdict": "Merkezi Redis kullan; sticky session önerilmez."
+    },
+    {
+      "topic": "Limitlenen isteğe ne yapılır?",
+      "options": [
+        {
+          "name": "Drop (429 ve düşür)",
+          "pros": [
+            "Basit, sistemi korur"
+          ],
+          "cons": [
+            "İstek kaybolur"
+          ]
+        },
+        {
+          "name": "Kuyruğa al (message queue)",
+          "pros": [
+            "Siparişler gibi değerli istekler sonra işlenir"
+          ],
+          "cons": [
+            "Ek bileşen ve gecikmeli işleme"
+          ]
+        }
+      ],
+      "verdict": "Kullanım senaryosuna göre: değerli işlemler (ör. aşırı yükte limitlenen siparişler) kuyruğa, diğerleri drop."
+    },
+    {
+      "topic": "Hard vs soft rate limiting",
+      "options": [
+        {
+          "name": "Hard",
+          "pros": [
+            "Eşik asla aşılmaz, kesin koruma"
+          ],
+          "cons": [
+            "Kısa süreli meşru taşmalara da izin vermez"
+          ]
+        },
+        {
+          "name": "Soft",
+          "pros": [
+            "Kısa süreli taşmalara tolerans"
+          ],
+          "cons": [
+            "Eşik geçici olarak aşılabilir"
+          ]
+        }
+      ],
+      "verdict": "Kesin kotası olan işlerde hard; kısa taşmaların tolere edilebildiği işlerde soft."
+    }
+  ],
+  "simulation": {
+    "title": "Kapı Bekçisi Arenası: Beş Algoritma, Bir Bot Ordusu",
+    "goal": "4 trafik dalgasının (Sabit Akış, Pencere Kenarı Saldırısı, Flash Sale, Bot Seli) her birini geç. Her dalgada üç yıldız var: meşru (mavi) isteklerin en az %90'ı geçer; bot (kırmızı) isteklerin en az %80'i durdurulur; hiçbir kaynak için kayan 1 dakikalık pencerede geçen istek sayısı limitin 1.2 katını aşmaz. Geçmek için meşru yıldızı zorunlu, toplamda en az 2 yıldız gerekir: doğru algoritmayı, parametreleri ve kural anahtarını seç.",
+    "mechanic": "Ekranın solunda istemciler (mavi meşru kullanıcı, kırmızı bot) sürekli istek topları fırlatır. Ortada oyuncunun yerleştirdiği altıgen rate limiter middleware, sağda API sunucuları ve altta Redis kutusu bulunur. Oyuncu: (1) algoritma seçer (Token bucket / Leaking bucket / Fixed window / Sliding window log / Sliding window counter); (2) parametreleri slider'larla ayarlar (bucket size, refill rate, queue size, outflow rate, window size, limit); (3) limitlenen istekler için Drop veya Queue seçer; (4) kuralın anahtarını seçer (user ID / IP / global). Her tick'te (100 ms oyun zamanı) gelen istekler algoritmaya göre değerlendirilir: geçenler yeşil izle API sunucusuna uçar, limitlenenler kırmızı '429' etiketiyle istemciye seker ve istemcinin HUD'unda X-Ratelimit-Remaining / Limit / Retry-After güncellenir. Üstte bir zaman çizelgesi ve sürüklenebilir 1 dakikalık 'kayan pencere' lensi vardır; lens herhangi bir aralıkta geçen istek sayısını gösterir (pencere kenarı açığını yakalamak için). Algoritmaya özgü görsel: token bucket'ta dolan/taşan jeton kovası, leaking bucket'ta damlayan FIFO kuyruk, fixed window'da her pencere bloğunda dolan sayaç çubuğu, sliding log'da büyüyen timestamp listesi ve bellek göstergesi, sliding counter'da canlı formül. Başarısızlık: API sunucusu CPU göstergesi kırmızıya çıkarsa (geçen istek/sn kapasiteyi aşarsa) sunucu duman çıkarır; meşru istek drop oranı yüksekse 'Kızgın kullanıcı' emojileri belirir; bellek bütçesi aşılırsa Redis kutusu titrer. Bonus bölüm 'Dağıtık Kaos': 2 limiter sunucusu belirir; oyuncu 'yerel sayaç', 'sticky session' veya 'merkezi Redis' seçer ve 'Atomik (Lua script)' anahtarını açıp kapatarak race condition'ın limiti nasıl deldiğini görür. Skor = 100 × (meşru geçiş oranı) + 100 × (bot engelleme oranı) − bellek cezası − kenar ihlali cezası.",
+    "params": "Varsayılan limit: 10 istek / 60 sn (kullanıcı başına). Token bucket: capacity=4, refillAmount=2, refillInterval=1 sn (Şekil 4-4) veya capacity=4, refill 4 jeton / 60 sn (Şekil 4-6 modu). Leaking bucket: queueSize=5, outflowRate=1 istek/sn. Fixed window: window=60 sn, limit=5 (kenar dalgası için). Sliding window log: window=60 sn, limit=2 (öğretici mod) veya 10. Sliding window counter: window=60 sn, limit=7. API sunucusu kapasitesi: 3 istek/sn. Bellek bütçesi: 200 kayıt. Dalgalar: Sabit Akış (meşru 0.15 istek/sn), Pencere Kenarı (5 istek pencere sonundaki son 30 sn'de, 5 istek yeni pencerenin ilk 30 sn'sinde), Flash Sale (meşru trafik 10 sn boyunca 10x), Bot Seli (bot 5 istek/sn). Race condition modu: 2 thread, okuma-yazma arası gecikme 50 ms.",
+    "logic": "Zaman t saniye cinsinden. TOKEN BUCKET: state {tokens=capacity, lastRefill=0}. Her refillInterval geçtiğinde tokens = min(capacity, tokens + refillAmount) (kitaptaki gibi periyodik ekleme; kova doluysa fazlası taşar). İstek gelince: if tokens >= 1 {tokens -= 1; ACCEPT} else DROP. Şekil 4-6 doğrulaması: capacity 4, 60 sn'de 4 jeton; t=1:00:00 1 istek→kabul (3), t=1:00:05 3 istek→kabul (0), t=1:00:20 1 istek→drop, t=1:01:00 tokens=4. LEAKING BUCKET: queue FIFO, maxSize=queueSize. İstek gelince: if queue.length < queueSize push else DROP. Her 1/outflowRate saniyede: if queue nonempty → pop ve API'ye gönder. FIXED WINDOW: windowId = floor(t / W); counters[windowId] başlangıç 0. İstek: if counters[windowId] < limit {counters[windowId]++; ACCEPT} else DROP. SLIDING WINDOW LOG: log = sıralı timestamp listesi. İstek t'de: log'dan ts < t − W olanların hepsini sil (geçerli aralık [t−W, t)); log.push(t); if log.length <= limit ACCEPT else REJECT (timestamp log'da kalır). Kitap doğrulaması (W=60, limit=2): 1:00:01→[1:00:01] kabul; 1:00:30→boyut 2 kabul; 1:00:50→boyut 3 red; 1:01:40→1:00:01 ve 1:00:30 silinir, [1:00:50, 1:01:40] boyut 2 kabul. SLIDING WINDOW COUNTER: cur = floor(t/W), pos = (t mod W)/W; overlap = 1 − pos; est = counters[cur] + counters[cur−1] × overlap; est = floor(est) (kitaptaki gibi aşağı yuvarla; ayarlardan 'yukarı yuvarla' seçilebilir). if est < limit {counters[cur]++; ACCEPT} else REJECT. Kitap doğrulaması: limit 7, prev=5, cur=3, pos=0.3 → 3 + 5×0.7 = 6.5 → 6 < 7 kabul; ardından cur=4, aynı konumda bir sonraki istek için 4 + 3.5 = 7.5 → 7, limit doldu → red. REDIS: her kova anahtarı (ör. 'rl:user:42:endpoint') için sayaç; INCR ile artır, ilk artışta EXPIRE W ile TTL koy; TTL dolunca anahtar silinir. RACE CONDITION modu: atomik kapalıyken her thread read(counter) → bekle 50 ms → if read+1 <= limit write(read+1); iki thread aynı değeri okursa son yazan kazanır (3→4, doğrusu 5). Atomik açıkken read-check-increment tek adımda yapılır (Lua script simülasyonu). SENKRONİZASYON: 'yerel sayaç' modunda her limiter kendi sayacını tutar ve istemci istekleri round-robin dağıtılır → etkin limit = limit × limiter sayısı; 'sticky' modunda istemci hep aynı limiter'a gider ama yeni limiter eklendiğinde yük dengelenmez (ölçeklenmez uyarısı); 'merkezi Redis' modunda tüm limiter'lar aynı sayacı kullanır. HEADER'lar: her yanıtta X-Ratelimit-Limit = limit, X-Ratelimit-Remaining = max(0, limit − kullanılan), 429'da X-Ratelimit-Retry-After = mevcut pencerenin bitişine (veya bir sonraki jetona) kalan saniye. Kenar ihlali ölçümü: geçen isteklerin timestamp'leri üzerinde her olası [s, s+60) aralığında sayım; max/limit oranı raporlanır.",
+    "teaches": [
+      "token-bucket",
+      "leaking-bucket",
+      "fixed-window-counter",
+      "window-edge-burst",
+      "sliding-window-log",
+      "sliding-window-counter",
+      "redis-counter-architecture",
+      "rate-limit-headers",
+      "exceeding-limit",
+      "race-condition",
+      "synchronization-issue",
+      "monitoring",
+      "bucket-count"
+    ],
+    "three_d": "İsteğe bağlı 3D sahne: izometrik bir kale kapısı; istek topları kale yoluna dizilir. Kapının üstünde 3D şeffaf bir kova (token bucket modunda jeton paraları dönerek düşer ve taşar; leaking bucket modunda alttan damlayan küreler). Kapının arkasında API sunucu kuleleri, yerde kırmızı Redis küpü; sayaç değeri küpün yüzünde yazar. Dağıtık Kaos modunda iki kapı ve aralarında Redis'e uzanan ışık kabloları; race condition anında iki thread'in ışın yolu aynı anda küpe çarpıp tek bir artış olarak parlar."
+  },
+  "mini_interactions": [
+    {
+      "concept": "token-bucket",
+      "type": "step-animation",
+      "spec": "Şekil 4-6 senaryosunu adım adım oynat: kapasite 4, refill 4 jeton/dakika. Oyuncu her adımda sonucu tahmin eder (Geçer / Drop) ve kalan jeton sayısını girer. Doğru cevaplar: 1:00:00, 1 istek → geçer, kalan 3; 1:00:05, 3 istek → üçü de geçer, kalan 0; 1:00:20, 1 istek → drop, kalan 0; 1:01:00 → refill, kalan 4."
+    },
+    {
+      "concept": "sliding-window-log",
+      "type": "step-animation",
+      "spec": "Limit 2 istek/dakika. Sırayla istekler: 1:00:01, 1:00:30, 1:00:50, 1:01:40. Her istekte oyuncu (a) silinecek timestamp'leri tıklar, (b) kabul/red seçer. Doğru: 1:00:01 → silinecek yok, log=[1:00:01], kabul. 1:00:30 → silinecek yok, log boyutu 2, kabul. 1:00:50 → silinecek yok, log boyutu 3, red (timestamp log'da kalır). 1:01:40 → 1:00:01 ve 1:00:30 silinir (geçerli aralık [1:00:40, 1:01:40)), log=[1:00:50, 1:01:40], boyut 2, kabul."
+    },
+    {
+      "concept": "sliding-window-counter",
+      "type": "calculator",
+      "spec": "Slider'lar: limit (varsayılan 7), önceki pencere istek sayısı (5), mevcut pencere istek sayısı (3), mevcut penceredeki konum % (30). Hesap: est = current + previous × (1 − konum/100); yuvarlama seçimi (aşağı/yukarı). Varsayılan çıktı: 3 + 5 × 0.7 = 6.5 → aşağı 6 → 'Kabul (6 < 7)'. Görev: oyuncudan 'bir sonraki istek reddedilir mi?' sorusunu cevaplaması istenir; doğru: evet, current 4 olunca 4 + 3.5 = 7.5 → 7, limit doldu (kitaptaki 'bir istek daha gelince limite ulaşılır' ifadesinin bu modeldeki karşılığı: tahmin, yeni istek hariç mevcut sayımla hesaplanır ve tahmin < limit ise kabul edilir)."
+    },
+    {
+      "concept": "race-condition",
+      "type": "toggle",
+      "spec": "Başlangıç sayaç = 3, limit = 10. İki thread butonu: 'Oku', 'Yaz'. Oyuncu sırayı kendisi seçer. Atomik kapalıyken A-Oku, B-Oku, A-Yaz, B-Yaz sırası sonuçta sayacı 4 yapar (beklenen 5) → kırmızı uyarı. 'Lua script (atomik)' toggle'ı açılınca oku+kontrol+yaz tek adım olur ve sonuç her sırada 5 olur. 'Lock' seçeneği de doğru sonuç verir ama gecikme göstergesi belirgin şekilde artar."
+    },
+    {
+      "concept": "detailed-design",
+      "type": "drag-order",
+      "spec": "Kartları doğru sıraya diz: [1] Kurallar diskte saklanır → [2] Worker'lar kuralları cache'e çeker → [3] İstemci isteği middleware'e gelir → [4] Middleware kuralları cache'ten yükler → [5] Sayaç ve son timestamp Redis'ten okunur → [6] Limit altında: API sunucularına ilet / Limit üstünde: 429 + drop veya kuyruk. Ek eşleştirme: header adları ↔ anlamları (X-Ratelimit-Remaining ↔ kalan hak, X-Ratelimit-Limit ↔ pencere başına toplam hak, X-Ratelimit-Retry-After ↔ beklenmesi gereken saniye)."
+    },
+    {
+      "concept": "token-bucket",
+      "type": "sort-into-buckets",
+      "spec": "Özellik kartlarını algoritmalara ata. Doğru eşleşmeler: 'Amazon ve Stripe kullanır', 'Kısa burst'e izin verir' → Token bucket; 'FIFO kuyruk', 'Sabit outflow', 'Shopify kullanır' → Leaking bucket; 'Pencere kenarında 2x istek geçebilir', 'Kota pencere sonunda sıfırlanır' → Fixed window counter; 'Redis sorted set'te timestamp tutar', 'Reddedilen isteğin timestamp'i bile saklanır', 'En doğru' → Sliding window log; 'Önceki pencerenin örtüşme oranı', 'Cloudflare: %0.003 hata', 'Eşit dağılım varsayımı' → Sliding window counter."
+    }
+  ],
+  "quiz": [
+    {
+      "q": "Sabit pencere sayacı (fixed window counter) kullanan bir API, dakikada 5 isteğe izin veriyor ve kota tam dakika başlarında sıfırlanıyor. Bir istemci 2:00:30–2:01:00 arasında 5, 2:01:00–2:01:30 arasında 5 istek gönderiyor. 2:00:30–2:01:30 aralığında kaç istek geçer?",
+      "options": [
+        "5",
+        "7",
+        "10",
+        "6"
+      ],
+      "answer": 2,
+      "explain": "Her sabit pencere kendi içinde 5'lik kotaya uyduğu için 10 isteğin hepsi geçer; bu da kayan bir dakikada limitin 2 katı demektir. '5' cevabı cazip ama fixed window kayan pencereye bakmaz, sadece kendi bloğundaki sayaca bakar."
+    },
+    {
+      "q": "Sliding window counter: limit 7 istek/dakika, önceki dakikada 5, mevcut dakikada 3 istek var. Yeni istek mevcut dakikanın %30'unda geliyor ve tahmin aşağı yuvarlanıyor. Sonuç nedir?",
+      "options": [
+        "Tahmin 6; istek kabul edilir",
+        "Tahmin 8; istek reddedilir",
+        "Tahmin 4.5; istek kabul edilir",
+        "Tahmin 7; istek reddedilir"
+      ],
+      "answer": 0,
+      "explain": "Örtüşme oranı %70'tir: 3 + 5 × 0.7 = 6.5, aşağı yuvarlanınca 6 < 7 olduğu için kabul. 4.5 sonucu, örtüşme yerine konum oranını (0.3) kullanma hatasından gelir: 3 + 5 × 0.3."
+    },
+    {
+      "q": "Bir e-ticaret sitesi gece yarısı flash sale yapacak ve kısa süreli meşru trafik patlamalarına izin vermek istiyor. Monitoring, mevcut limiter'ın bu anlarda etkisiz kaldığını gösteriyor. Hangi algoritmaya geçmek mantıklı?",
+      "options": [
+        "Leaking bucket",
+        "Fixed window counter",
+        "Sliding window log",
+        "Token bucket"
+      ],
+      "answer": 3,
+      "explain": "Token bucket kovada jeton kaldıkça istekleri geçirdiği için kısa burst'lere izin verir ve bölüm flash sale için bunu önerir. Leaking bucket cazip görünebilir ama sabit çıkış hızı burst'ü kuyruğa sıkıştırır; eski istekler kuyruğu tıkayınca yeni istekler limitlenir."
+    },
+    {
+      "q": "Bir ödeme işleme servisinin arka uç sistemi saniyede sabit sayıda işlem kaldırabiliyor; isteklerin düzenli bir hızla işlenmesi gerekiyor. Hangi algoritma bu ihtiyaca en uygundur?",
+      "options": [
+        "Token bucket",
+        "Leaking bucket",
+        "Sliding window counter",
+        "Fixed window counter"
+      ],
+      "answer": 1,
+      "explain": "Leaking bucket istekleri FIFO kuyruğa alır ve sabit outflow rate ile işler; stabil çıkış hızı gereken senaryolar için uygundur (Shopify kullanır). Token bucket burst'e izin verdiği için sabit hız garantisi vermez."
+    },
+    {
+      "q": "Redis'te sayaç 3 iken iki eşzamanlı istek, ikisi de geri yazmadan önce sayacı okuyor ve kontrol geçiyor. Kilit kullanılmadıysa sayacın son değeri ne olur ve bölüm hangi çözümleri önerir?",
+      "options": [
+        "5; çözüm gerekmez",
+        "4; çözüm sticky session",
+        "4; çözüm Lua script veya Redis sorted set",
+        "6; çözüm daha büyük TTL"
+      ],
+      "answer": 2,
+      "explain": "İki thread de 3 okuyup 4 yazar; doğrusu 5'tir. Kilit çalışır ama sistemi ciddi yavaşlatır; bölüm Lua script ve sorted set'i önerir. Sticky session ise race condition değil senkronizasyon sorunu için önerilmeyen bir yaklaşımdır."
+    },
+    {
+      "q": "Trafiği karşılamak için 3 rate limiter sunucusu kullanıyorsun ve web katmanı stateless. Her limiter sayaçları kendi belleğinde tutarsa ne olur, en iyi çözüm nedir?",
+      "options": [
+        "Sorun olmaz; her limiter bağımsız çalışabilir",
+        "İstemci farklı limiter'lara düştüğü için sayaçlar eksik kalır; merkezi Redis kullanılmalı",
+        "Sticky session en ölçeklenebilir çözümdür",
+        "Limiter sayısı 1'e düşürülmelidir"
+      ],
+      "answer": 1,
+      "explain": "İstemci her istekte farklı limiter'a gidebilir; bir limiter diğerine düşen istekleri bilmez ve limit delinir. Sticky session çözer gibi görünse de ölçeklenebilir ve esnek değildir; bölüm merkezi veri deposu (Redis) önerir."
+    },
+    {
+      "q": "Bir kullanıcının kuralları şöyle: saniyede 1 gönderi, günde 150 arkadaş ekleme, saniyede 5 gönderi beğenme. Token bucket ile her kullanıcı için kaç kova gerekir?",
+      "options": [
+        "1",
+        "2",
+        "156",
+        "3"
+      ],
+      "answer": 3,
+      "explain": "Farklı endpoint'ler için ayrı kovalar gerekir; üç ayrı kural = kullanıcı başına 3 kova. Tek kova cazip ama farklı oranlar ve birimler (saniye/gün) tek kovada temsil edilemez."
+    },
+    {
+      "q": "Sayaçları neden ilişkisel veritabanı yerine Redis gibi bir in-memory cache'te tutarız?",
+      "options": [
+        "Disk erişimi yavaştır; cache hızlıdır ve zaman tabanlı expiration (EXPIRE) destekler",
+        "Veritabanları sayı tutamaz",
+        "Redis verileri otomatik olarak tüm veri merkezlerine kopyalar",
+        "Cache kullanınca race condition imkânsız hale gelir"
+      ],
+      "answer": 0,
+      "explain": "Rate limiter düşük gecikmeli olmalı; disk erişimi bunu bozar. Redis INCR ile artırma ve EXPIRE ile otomatik silme sunar. Cache kullanmak race condition'ı kendiliğinden çözmez; atomik işlem (Lua/sorted set) yine gerekir."
+    },
+    {
+      "q": "Sliding window log algoritmasının temel dezavantajı nedir?",
+      "options": [
+        "Pencere kenarında limitin iki katı istek geçebilir",
+        "Önceki penceredeki isteklerin eşit dağıldığını varsayar",
+        "Reddedilen isteklerin timestamp'leri de saklandığı için çok bellek tüketir",
+        "Sabit çıkış hızı nedeniyle yeni istekler kuyrukta bekler"
+      ],
+      "answer": 2,
+      "explain": "Sliding window log çok doğrudur ama reddedilen isteklerin bile timestamp'i log'da kalır, bu da bellek yükü yaratır. Pencere kenarı sorunu fixed window'a, eşit dağılım varsayımı sliding window counter'a aittir."
+    },
+    {
+      "q": "Bir istemci limitini aştı. Rate limiter istemciye ne döndürmelidir?",
+      "options": [
+        "HTTP 500 ve X-Ratelimit-Limit",
+        "HTTP 404 ve hiç header",
+        "HTTP 503 ve X-Ratelimit-Remaining",
+        "HTTP 429 ve X-Ratelimit-Retry-After"
+      ],
+      "answer": 3,
+      "explain": "Limit aşımında 429 Too Many Requests döner ve X-Ratelimit-Retry-After istemciye kaç saniye beklemesi gerektiğini söyler. Remaining ve Limit header'ları da normal yanıtlarda kalan ve toplam hakkı bildirir ama 429 ile birlikte vurgulanan Retry-After'dır."
+    },
+    {
+      "q": "API'nin saniyede 2 isteğe izin verdiği bir middleware tasarımında istemci 1 saniyede 3 istek atıyor. Ne olur?",
+      "options": [
+        "İlk iki istek API sunucularına gider, üçüncüsü middleware'de kesilip 429 alır",
+        "Üç istek de API'ye gider, sunucu üçüncüsünü reddeder",
+        "Üç istek de reddedilir",
+        "Üçüncü istek istemci tarafında engellenir"
+      ],
+      "answer": 0,
+      "explain": "Middleware fazla isteği API sunucularına ulaşmadan durdurur ve 429 döner. İstemci tarafı engelleme cazip görünebilir ama istemci sahtelenebilir ve kontrolümüzde değildir; bu tasarımda kontrol middleware'dedir."
+    },
+    {
+      "q": "Mülakatçı 'Bu bölümde HTTP seviyesinde sınırladık; başka nerede sınırlayabilirdik?' diye soruyor. En doğru cevap hangisi?",
+      "options": [
+        "Sadece katman 7'de mümkündür",
+        "Iptables ile IP adreslerine göre katman 3'te sınırlama yapılabilir",
+        "Katman 1'de kablo hızını düşürerek",
+        "Katman 5'te sadece session sayısını sınırlayarak, başka yerde değil"
+      ],
+      "answer": 1,
+      "explain": "Bölüm, uygulama katmanı (HTTP, katman 7) dışında örneğin Iptables ile IP (katman 3) seviyesinde sınırlama yapılabileceğini belirtir. 'Sadece katman 7' cevabı yanlıştır; diğer katmanlarda da sınırlama mümkündür."
+    }
+  ],
+  "interview_tips": [
+    "Başlamadan sor: client-side mı server-side mı, kurallar IP/kullanıcı ID'ye göre mi, ölçek ne, dağıtık mı, ayrı servis mi kod içinde mi, kullanıcı bilgilendirilecek mi?",
+    "Gereksinimleri net sırala: doğruluk, düşük gecikme, az bellek, dağıtık çalışma, net exception, yüksek fault tolerance (cache düşse de sistem ayakta).",
+    "Konum tartışmasında mutlak cevap verme; stack, mühendislik kaynağı, öncelik ve hedeflere göre gerekçelendir; client-side'ın güvenilmez olduğunu belirt.",
+    "Beş algoritmayı artı/eksileriyle karşılaştır ve kullanım senaryosuna göre seç; burst için token bucket, sabit hız için leaking bucket.",
+    "Sayaçları neden DB yerine Redis'te tuttuğunu (hız + EXPIRE) ve INCR/EXPIRE'ı açıkla.",
+    "Deep dive'da kuralların nerede saklandığını (disk → worker → cache), 429 + header'ları ve limitlenen isteklerin drop ya da kuyruğa alınmasını anlat.",
+    "Dağıtık ortamın iki tuzağı: race condition (lock yavaş; Lua script / sorted set) ve senkronizasyon (sticky session yerine merkezi Redis).",
+    "Performans için çoklu veri merkezi/edge ve eventual consistency; ardından monitoring ile algoritma ve kuralların etkinliğini ölçmeyi unutma.",
+    "Zaman kalırsa wrap-up konuları: hard vs soft limit, farklı OSI katmanlarında sınırlama (Iptables, katman 3), istemci iyi pratikleri (client cache, limiti bilmek, hata yakalama, retry'da back off).",
+    "Yaygın hata: fixed window'un kenar problemini veya sliding window counter'ın yaklaşık olduğunu atlamak; race condition'a sadece 'lock koyarım' demek."
+  ],
+  "glossary": [
+    {
+      "term": "Rate limiter",
+      "tr": "Belirli sürede izin verilen istek sayısını sınırlayan bileşen."
+    },
+    {
+      "term": "Throttle",
+      "tr": "İstekleri yavaşlatmak ya da kısmak; limit aşan isteği engellemek."
+    },
+    {
+      "term": "DoS (Denial of Service)",
+      "tr": "Sistemi aşırı istekle hizmet veremez hale getiren saldırı."
+    },
+    {
+      "term": "HTTP 429 Too Many Requests",
+      "tr": "Kullanıcının çok fazla istek gönderdiğini bildiren durum kodu."
+    },
+    {
+      "term": "Middleware",
+      "tr": "İstemci ile API sunucuları arasına giren ara katman."
+    },
+    {
+      "term": "API gateway",
+      "tr": "Rate limiting, SSL termination, auth, IP whitelisting gibi işleri yapan tam yönetilen ara servis."
+    },
+    {
+      "term": "SSL termination",
+      "tr": "Şifreli bağlantının gateway'de çözülüp içeriye düz iletilmesi."
+    },
+    {
+      "term": "IP whitelisting",
+      "tr": "Yalnızca izinli IP adreslerinden gelen trafiği kabul etme."
+    },
+    {
+      "term": "Token bucket",
+      "tr": "Jetonların periyodik eklendiği, her isteğin bir jeton harcadığı algoritma."
+    },
+    {
+      "term": "Bucket size",
+      "tr": "Kovanın alabileceği maksimum jeton (ya da kuyruk) sayısı."
+    },
+    {
+      "term": "Refill rate",
+      "tr": "Kovaya saniyede eklenen jeton sayısı."
+    },
+    {
+      "term": "Leaking bucket",
+      "tr": "İstekleri FIFO kuyrukta tutup sabit hızla işleyen algoritma."
+    },
+    {
+      "term": "Outflow rate",
+      "tr": "Leaking bucket'ta isteklerin sabit işlenme hızı."
+    },
+    {
+      "term": "FIFO",
+      "tr": "İlk giren ilk çıkar sıralı kuyruk."
+    },
+    {
+      "term": "Fixed window counter",
+      "tr": "Zamanı sabit pencerelere bölüp her pencerede sayaç tutan algoritma."
+    },
+    {
+      "term": "Sliding window log",
+      "tr": "İstek timestamp'lerini saklayıp kayan pencerede sayan kesin algoritma."
+    },
+    {
+      "term": "Sliding window counter",
+      "tr": "Mevcut ve önceki pencere sayaçlarını örtüşme oranıyla birleştiren hibrit algoritma."
+    },
+    {
+      "term": "Burst",
+      "tr": "Kısa sürede gelen ani trafik patlaması."
+    },
+    {
+      "term": "Redis sorted set",
+      "tr": "Redis'te skora göre sıralı küme; timestamp log'u için kullanılır."
+    },
+    {
+      "term": "INCR",
+      "tr": "Redis'te sayacı 1 artıran komut."
+    },
+    {
+      "term": "EXPIRE",
+      "tr": "Redis'te anahtara zaman aşımı koyan; süre dolunca silen komut."
+    },
+    {
+      "term": "Race condition",
+      "tr": "Eşzamanlı işlemlerin sırası yüzünden güncellemelerin kaybolması."
+    },
+    {
+      "term": "Lock",
+      "tr": "Paylaşılan kaynağa aynı anda tek erişim sağlayan kilit; yavaşlatır."
+    },
+    {
+      "term": "Lua script",
+      "tr": "Redis'te birden çok komutu atomik çalıştırmak için kullanılan betik."
+    },
+    {
+      "term": "Sticky session",
+      "tr": "İstemcinin hep aynı sunucuya yönlendirilmesi; ölçeklenmesi zor."
+    },
+    {
+      "term": "Edge server",
+      "tr": "Kullanıcıya coğrafi olarak yakın konumlanmış sunucu."
+    },
+    {
+      "term": "Eventual consistency",
+      "tr": "Kopyaların zamanla aynı değere yakınsadığı tutarlılık modeli."
+    },
+    {
+      "term": "X-Ratelimit-Remaining",
+      "tr": "Penceredeki kalan istek hakkı header'ı."
+    },
+    {
+      "term": "X-Ratelimit-Limit",
+      "tr": "Pencere başına toplam istek hakkı header'ı."
+    },
+    {
+      "term": "X-Ratelimit-Retry-After",
+      "tr": "Tekrar denemeden önce beklenecek saniye header'ı."
+    },
+    {
+      "term": "Hard / soft rate limiting",
+      "tr": "Eşiğin asla aşılamadığı / kısa süre aşılabildiği sınırlama."
+    },
+    {
+      "term": "Iptables",
+      "tr": "Linux'ta IP seviyesinde (katman 3) paket filtreleme aracı."
+    },
+    {
+      "term": "OSI model",
+      "tr": "Ağ iletişimini 7 katmanda tanımlayan referans model."
+    },
+    {
+      "term": "Back off",
+      "tr": "Hata sonrası yeniden denemeden önce bekleme süresi."
+    }
+  ]
+}

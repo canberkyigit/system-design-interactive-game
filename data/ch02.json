@@ -1,0 +1,744 @@
+{
+  "id": 2,
+  "title_en": "Back-of-the-Envelope Estimation",
+  "title_tr": "Peçete Hesabı: Kapasite Kâhini",
+  "tagline": "Bu level'ın sonunda bir sistemin QPS, peak QPS ve depolama ihtiyacını birkaç dakikada, birimleri ve varsayımları net şekilde kafadan tahmin edebileceksin.",
+  "story": "Kurucu ortakların sabah toplantısında masaya bir peçete fırlattı: 'Kısa mesaj uygulamamız Cıvıltı'ya 300 milyon aylık kullanıcı geliyor, sunucu ve disk bütçesini öğlene kadar istiyorum!' Elinde hesap makinesi yok, sadece birkaç altın sayı ve sağlam bir kafa var. Gecikme sayılarını, kullanılabilirlik 'dokuzlarını' ve 2'nin kuvvetlerini cebine koy; Kapasite Kâhini unvanı seni bekliyor.",
+  "builds_on": [
+    "ch01: web/veri katmanı, cache, CDN, sharding, çoklu veri merkezi — tahmin yaparken 'kaç sunucu, ne kadar cache, ne kadar disk' sorularının hangi bileşenlere ait olduğunu bilmek gerekir.",
+    "ch01: cache ve bellek vs. disk farkı — gecikme tablosu, ch01'de neden cache kullandığımızın sayısal gerekçesidir.",
+    "ch01: çoklu veri merkezi (geoDNS) — bölgeler arası paket gidiş-dönüşünün ~150 ms olması, veri merkezleri arası senkronizasyonun neden pahalı olduğunu açıklar."
+  ],
+  "concepts": [
+    {
+      "id": "back-of-envelope",
+      "name": "Back-of-the-envelope estimation — Peçete arkası / kaba hesap tahmini",
+      "explain": "Mülakatta senden bazen bir sistemin kapasitesini veya performans ihtiyacını kabaca hesaplaman istenir. Bu hesap, düşünce deneyleri ile herkesin bilmesi gereken standart performans sayılarını birleştirerek hangi tasarımın gereksinimleri karşılayacağına dair hızlı bir sezgi kazanma yöntemidir; kavramı Google'dan Jeff Dean popülerleştirmiştir. Amaç kesin sonuç değil, doğru büyüklük mertebesine (onlar mı, binler mi, milyonlar mı) ulaşmaktır. Bunu iyi yapmak için üç temel taşa hâkim olmalısın: 2'nin kuvvetleri, gecikme sayıları ve kullanılabilirlik sayıları. Mülakatçı burada sonuçtan çok senin problem çözme sürecine bakar.",
+      "key_points": [
+        "Hedef: hangi tasarımın ölçeğe uyduğunu hızlıca görmek",
+        "Malzeme: düşünce deneyi + bilinen performans sayıları",
+        "Üç temel: power of two, latency numbers, availability numbers",
+        "Süreç sonuçtan daha önemli; kesinlik beklenmez",
+        "Sık sorulanlar: QPS, peak QPS, storage, cache, sunucu sayısı"
+      ],
+      "analogy": "Markete girmeden sepetini kafadan toplamak gibi: 'Üç ekmek, iki süt, bir peynir… aşağı yukarı 200 lira, cüzdanımdaki para yeter.' Kuruşu kuruşuna hesaplamazsın ama yanlış sepete de girmezsin.",
+      "visual": "Ekranın ortasında kırışık bir peçete; oyuncu varsayım kartlarını (MAU, günlük oran, kişi başı işlem) peçeteye sürükledikçe peçetede adım adım formül satırları el yazısı animasyonla belirir ve sonunda büyüklük mertebesi bir 'ölçek çubuğu'nda (10^3, 10^6, 10^9…) yanan bir işaretle gösterilir. Öğrencinin fark etmesi gereken: kesin sayı değil, doğru mertebe."
+    },
+    {
+      "id": "power-of-two",
+      "name": "Power of two — 2'nin kuvvetleri ve veri birimleri",
+      "explain": "Dağıtık sistemlerde veri hacmi devasa olabilir ama hesap her zaman temel birimlere dayanır. Bir byte 8 bit'tir ve bir ASCII karakter bellekte 1 byte yer kaplar. Veri birimleri 2'nin kuvvetleriyle tanımlanır: 2^10 yaklaşık bin (KB), 2^20 yaklaşık milyon (MB), 2^30 yaklaşık milyar (GB), 2^40 yaklaşık trilyon (TB), 2^50 yaklaşık katrilyon (PB). Kaba hesapta 2^10'u 1000 kabul ederek ondalık düşünmek işi hızlandırır. Birimi doğru bilmek, hesapta binlerce kat hata yapmanı engeller.",
+      "key_points": [
+        "1 byte = 8 bit; 1 ASCII karakter = 1 byte",
+        "2^10 ≈ 1 bin → KB; 2^20 ≈ 1 milyon → MB",
+        "2^30 ≈ 1 milyar → GB; 2^40 ≈ 1 trilyon → TB",
+        "2^50 ≈ 1 katrilyon → PB",
+        "Her basamak ~1000 kat büyür; birim karışırsa hata 1000 kat olur"
+      ],
+      "analogy": "Matruşka bebekleri gibi: her bebeğin içine bir öncekinden yaklaşık 1000 tane sığar. KB'yi MB'ye koyarsan bin tane, MB'yi GB'ye koyarsan yine bin tane.",
+      "visual": "5 basamaklı bir merdiven ya da iç içe küpler: en küçük küp KB; her bir üst küp bir öncekinin 10×10×10 = 1000 katı hacimde (3D'de bu oran birebir görselleşir). Oyuncu bir küpe tıklayınca 'Power 30 → 1 Billion → 1 Gigabyte → 1 GB' etiketi açılır. Fark edilmesi gereken: her adım ~1000 kat."
+    },
+    {
+      "id": "latency-numbers",
+      "name": "Latency numbers every programmer should know — Her programcının bilmesi gereken gecikme sayıları",
+      "explain": "Jeff Dean, 2010 yılında tipik bilgisayar işlemlerinin ne kadar sürdüğünü bir tabloyla paylaştı. Bilgisayarlar hızlandıkça bazı değerler eskidi, ama işlemlerin birbirine göre ne kadar hızlı ya da yavaş olduğu fikri hâlâ çok değerlidir. Tabloda L1 cache erişimi yarım nanosaniye iken, bir disk seek 10 milisaniye, Kaliforniya'dan Hollanda'ya gidip gelen bir paket ise 150 milisaniye sürer; yani aralarında yüz milyonlarca kat fark vardır. Birimleri hatırla: 1 ns = 10^-9 s, 1 µs = 1.000 ns, 1 ms = 1.000 µs = 1.000.000 ns. Tasarımda bir işlemi bellekten mi, diskten mi, ağ üzerinden mi yaptığın, kullanıcı deneyimini doğrudan belirler.",
+      "key_points": [
+        "Bellek (ns) ≪ veri merkezi içi ağ (µs) ≪ disk seek (ms) ≪ kıtalar arası ağ (yüzlerce ms)",
+        "Mutlak değerler eskiyebilir; göreli büyüklükler hâlâ geçerli",
+        "1 µs = 1.000 ns; 1 ms = 1.000 µs = 1.000.000 ns",
+        "Tasarım kararı: sık okunan veriyi bellekte/cache'te tut"
+      ],
+      "analogy": "L1 cache'i masandaki kalem gibi düşün: uzanırsın, alırsın. Ana bellek odanın öbür ucundaki dolap, disk seek şehrin öbür ucundaki depo, kıtalar arası paket ise yurtdışından kargo beklemek.",
+      "visual": "'Zaman Ölçeği' animasyonu: 0.5 ns'lik L1 erişimini 1 saniyeye ölçekle (çarpan 2×10^9). Bu ölçekte ana bellek ~200 sn (~3 dk), Zippy ile 1KB sıkıştırma ~5,6 saat, veri merkezi içi gidiş-dönüş ~11,6 gün, disk seek ~231 gün, CA→Hollanda→CA paketi ~9,5 yıl olur. Her işlem bir top olarak bir pistte koşar; topların varış süreleri logaritmik eksende gösterilir. Fark edilmesi gereken: disk ve kıtalar arası ağ, bellekle aynı evrende bile değil."
+    },
+    {
+      "id": "latency-2020-visual",
+      "name": "Latency visualization (2020) — Gecikmelerin güncel görselleştirmesi",
+      "explain": "Bir Google mühendisi, Dean'in sayılarını yıllara göre güncelleyen etkileşimli bir görselleştirme aracı yaptı; bölüm 2020 değerlerini kare bloklarla gösterir. Bu güncel görünümde L1 cache ~1 ns, branch mispredict ~3 ns, L2 cache ~4 ns, mutex lock/unlock ~17 ns, ana bellek ~100 ns, Zippy ile 1KB sıkıştırma ~2 µs, bellekten 1 MB sıralı okuma ~3 µs, SSD rastgele okuma ~16 µs, SSD'den 1 MB sıralı okuma ~49 µs, veri merkezi içi gidiş-dönüş ~500 µs, diskten 1 MB sıralı okuma ~825 µs, disk seek ~2 ms, CA–Hollanda paket gidiş-dönüşü ~150 ms görünür. Donanım hızlansa da ağın ışık hızına bağlı kıtalar arası süresi neredeyse hiç değişmemiştir. Sonuç: değerler değişse bile sıralama ve mertebe farkları kalıcıdır.",
+      "key_points": [
+        "Kare bloklar: 100 ns = 1 mavi kare, 10 µs = 1 yeşil kare, 1 ms = 1 kırmızı kare mantığı",
+        "2020'de disk seek ~2 ms, diskten 1 MB okuma ~825 µs — 2010'dan hızlı",
+        "Kıtalar arası gidiş-dönüş hâlâ ~150 ms",
+        "SSD, diske göre çok daha hızlı rastgele okuma sunar"
+      ],
+      "analogy": "Aynı yolu 2010'da eski bir arabayla, 2020'de yeni bir arabayla gitmek gibi: şehir içi yollar kısaldı ama okyanusu geçmek hâlâ aynı süre alıyor.",
+      "visual": "Kare-ızgara görselleştirmesi: siyah küçük kareler ns, mavi kareler 100 ns birimleri, yeşil kareler 10 µs birimleri, kırmızı kareler 1 ms birimleri. Oyuncu '2010 / 2020' anahtarına basınca her işlemin kare sayısı animasyonla değişir; CA–Hollanda bloğu neredeyse sabit kalır."
+    },
+    {
+      "id": "latency-conclusions",
+      "name": "Latency takeaways — Gecikme sayılarından çıkan dersler",
+      "explain": "Sayılara bakınca beş pratik ders çıkar. Birincisi, bellek hızlıdır ama disk yavaştır; bu yüzden sıcak veriyi bellekte tutmak büyük kazanç sağlar. İkincisi, disk seek'ten mümkün olduğunca kaçınmalısın çünkü kafa hareketi en pahalı yerel işlemlerdendir. Üçüncüsü, basit sıkıştırma algoritmaları hızlıdır ve dördüncüsü, bu nedenle veriyi internet üzerinden göndermeden önce mümkünse sıkıştırmak mantıklıdır; sıkıştırmanın maliyeti ağ transferinin yanında küçüktür. Beşincisi, veri merkezleri genellikle farklı bölgelerdedir ve aralarında veri taşımak zaman alır.",
+      "key_points": [
+        "Memory hızlı, disk yavaş",
+        "Disk seek'ten kaçın",
+        "Basit sıkıştırma algoritmaları hızlı",
+        "İnternete göndermeden önce sıkıştır",
+        "Bölgeler arası veri merkezi trafiği yavaş"
+      ],
+      "analogy": "Valizi vakumlu poşetle sıkıştırmak birkaç saniye sürer ama kargoda yer ve para kazandırır; ama sık kullandığın şeyi depoya kaldırırsan her seferinde gidip almak zorunda kalırsın.",
+      "visual": "Beş 'altın kural' kartı; her kart açıldığında ilgili iki işlemin gecikme çubuğu yan yana çizilir (ör. bellekten 1 MB okuma 250 µs vs. diskten 1 MB 30 ms; Zippy 1KB 10 µs vs. CA–NL paket 150 ms)."
+    },
+    {
+      "id": "high-availability",
+      "name": "High availability — Yüksek kullanılabilirlik",
+      "explain": "Yüksek kullanılabilirlik (high availability), sistemin uzun zaman dilimleri boyunca ayakta ve hizmet verir durumda kalabilmesi demektir. Yüzde ile ölçülür: %100, hiç kesinti (downtime) olmayan bir hizmet demektir. Gerçekte çoğu hizmet %99 ile %100 arasındadır. Yüzdedeki küçük bir artış, kesinti süresinde dev bir azalma anlamına gelir; bu yüzden 'kaç dokuz' sorusu çok önemlidir.",
+      "key_points": [
+        "Ölçü: uptime yüzdesi; %100 = sıfır kesinti",
+        "Çoğu hizmet %99–%100 aralığında",
+        "Her ek '9', kesinti süresini 10 kat azaltır",
+        "Formül: kesinti = (1 − kullanılabilirlik) × toplam süre"
+      ],
+      "analogy": "Bir mahalle fırınının yılda kaç gün kapalı kaldığı gibi: %99 açık bir fırın yılda yaklaşık 3,65 gün kapalı; %99,99 açık olan ise yılda sadece bir saatten az.",
+      "visual": "Bir yıllık takvim ızgarası (365 kare). Kullanılabilirlik slider'ı %99'dan %99,9999'a kaydırıldıkça kırmızı 'kesinti' alanı 3,65 günden 31,56 saniyeye eriyerek küçülür; dokuz sayısı arttıkça bir zoom animasyonu kırmızı alanı bulmak için yakınlaşır."
+    },
+    {
+      "id": "sla",
+      "name": "SLA (Service Level Agreement) — Hizmet seviyesi anlaşması",
+      "explain": "SLA, servisi işleten taraf olarak senin müşterine yazılı şekilde verdiğin 'şu kadar süre ayakta kalacağım' sözüdür; uptime hedefini resmîleştirir. Büyük bulut sağlayıcıları (Amazon, Google, Microsoft) SLA'larını %99,9 veya üzerinde belirler. Uptime geleneksel olarak 'dokuz' sayısıyla ifade edilir; ne kadar çok dokuz, o kadar iyi. SLA bir vaattir: tasarım kararların (yedeklilik, çoklu veri merkezi, failover) bu vaadi tutabilecek güçte olmalıdır.",
+      "key_points": [
+        "Sağlayıcı ile müşteri arasındaki resmî uptime taahhüdü",
+        "Büyük bulut sağlayıcıları: %99,9 ve üzeri",
+        "'Three nines' = %99,9; 'four nines' = %99,99",
+        "Daha çok dokuz = daha pahalı ve karmaşık mimari"
+      ],
+      "analogy": "Kargo şirketinin 'paketin 2 gün içinde gelmezse ücret iadesi' sözü gibi: söz ne kadar iddialıysa, arkasındaki operasyon o kadar sağlam olmalı.",
+      "visual": "Bir sözleşme parşömeni; üzerinde '99.9%' yazan mühür. Oyuncu mührü '99.99%'e çevirdiğinde arkadaki mimari diyagramına otomatik olarak ikinci bir veri merkezi ve yedek sunucular eklenir (maliyet sayacı artar)."
+    },
+    {
+      "id": "nines-table",
+      "name": "Nines — Dokuz sayısı ve kesinti süresi tablosu",
+      "explain": "Kullanılabilirlik yüzdesi doğrudan günlük ve yıllık kesinti bütçesine çevrilebilir. %99 günde 14,40 dakika, yılda 3,65 gün kesinti demektir. %99,9 günde 1,44 dakika ve yılda 8,77 saat; %99,99 günde 8,64 saniye ve yılda 52,60 dakika; %99,999 günde 864 milisaniye ve yılda 5,26 dakika; %99,9999 ise günde 86,40 milisaniye ve yılda 31,56 saniyedir. Hesap basittir: kesinti oranı (1 − A) ile günün 86.400 saniyesini ya da yılın saniyelerini çarparsın (tablodaki yıllık değerler yılı 365,25 gün alır). Tablo aynı oranları haftalık ve aylık kesintiye de çevirir: örneğin %99,9 haftada ~10 dakika, ayda ~44 dakika; %99,99 haftada ~1 dakika, ayda ~4,4 dakika kesinti bütçesi demektir.",
+      "key_points": [
+        "%99 → 14,40 dk/gün, 3,65 gün/yıl",
+        "%99,9 → 1,44 dk/gün, 8,77 saat/yıl",
+        "%99,99 → 8,64 sn/gün, 52,60 dk/yıl",
+        "%99,999 → 864 ms/gün, 5,26 dk/yıl",
+        "%99,9999 → 86,40 ms/gün, 31,56 sn/yıl"
+      ],
+      "analogy": "Bir yıllık 'kapalı kalma hakkı' kumbarası: her ek dokuz, kumbaradaki parayı onda birine düşürür.",
+      "visual": "Kademe kademe inen bir 'kesinti kumbarası': her satırda kumbaradaki kum taneleri 10'a bölünür. Kum saati animasyonuyla günlük kesinti gösterilir."
+    },
+    {
+      "id": "qps-dau",
+      "name": "DAU, MAU ve QPS — Günlük/aylık aktif kullanıcı ve saniyedeki sorgu",
+      "explain": "MAU aylık aktif kullanıcı, DAU günlük aktif kullanıcı sayısıdır; DAU genellikle MAU'nun belli bir yüzdesi olarak varsayılır. QPS (query per second), sisteme saniyede gelen istek sayısıdır ve 'günlük toplam işlem / 86.400 saniye' ile hesaplanır. Örnekte DAU = 300 milyon × %50 = 150 milyon; günde kişi başı 2 tweet ile QPS = 150 milyon × 2 / 24 saat / 3600 saniye ≈ 3.500 olur. Trafik gün içinde dengeli dağılmaz; bu yüzden peak QPS ayrıca tahmin edilir ve örnekte ortalamanın 2 katı, yani ~7.000 alınır. Sunucu sayısı ve kapasite planlaması peak değere göre yapılmalıdır.",
+      "key_points": [
+        "DAU = MAU × günlük kullanım oranı",
+        "QPS = DAU × kişi başı günlük işlem / 86.400",
+        "Peak QPS = çarpan × QPS (örnekte 2×)",
+        "Kapasiteyi ortalamaya değil zirveye göre planla",
+        "1 gün = 24 × 3600 = 86.400 saniye (~10^5 diye yuvarlanabilir)"
+      ],
+      "analogy": "Bir köprüden günde 100 bin araç geçiyorsa saniyede ~1 araç geçer; ama sabah işe gidiş saatinde bu sayı iki katına çıkar. Köprüyü sabah trafiğine göre inşa edersin.",
+      "visual": "Bir şehrin gün boyu trafik eğrisi (24 saatlik sinüs benzeri). Ortalama çizgisi (QPS) ve tepe noktası (peak QPS) işaretli. Kullanıcı sayıları noktacık parçacıkları olarak bir huniden 'saniye' kovasına akar."
+    },
+    {
+      "id": "storage-estimation",
+      "name": "Storage estimation — Depolama tahmini",
+      "explain": "Depolama tahmini, günlük üretilen veri miktarını bulup saklama süresiyle çarpmaktır. Örnekte ortalama tweet boyutu tweet_id için 64 byte, metin için 140 byte, medya için 1 MB alınır; ama yalnızca medya depolaması hesaplanır çünkü baskın maliyet odur. Günlük medya = 150 milyon × 2 tweet × %10 medya oranı × 1 MB = 30 TB/gün. Beş yıllık saklamada 30 TB × 365 × 5 ≈ 55 PB eder. Bu yaklaşım, hangi verinin toplamı domine ettiğini fark edip ona odaklanmanın gücünü gösterir.",
+      "key_points": [
+        "Günlük veri = DAU × kişi başı kayıt × oran × kayıt boyutu",
+        "Toplam = günlük veri × 365 × yıl",
+        "Baskın kalemi (medya) hesapla, küçük kalemleri (64 B id, 140 B metin) gerektiğinde ekle",
+        "Örnek sonuç: 30 TB/gün, 5 yılda ~55 PB"
+      ],
+      "analogy": "Ev taşırken kitapları tek tek tartmazsın; mobilyalar kamyonu doldurur. Önce dolabı ve kanepeyi hesaplarsın.",
+      "visual": "Her gün bir 'TB kutusu' rafa yerleştirilir; zaman hızlandırma düğmesiyle 5 yıl geçer ve raf sistemi devasa bir depoya dönüşür (TB kutuları birleşip PB konteynerlerine dönüşür)."
+    },
+    {
+      "id": "estimation-tips",
+      "name": "Estimation tips — Tahmin ipuçları (rounding, assumptions, units)",
+      "explain": "Peçete hesabı tamamen süreçle ilgilidir; mülakatçı sonuca değil problem çözme becerine bakar. Mülakatta karmaşık bölme çarpma ile vakit kaybetme: 99987 / 9.1 gibi bir işlemi 100.000 / 10 diye yuvarlayıp ~10.000 demek yeterlidir, kesinlik beklenmez. Varsayımlarını mutlaka yaz; ileride onlara geri döneceksin. Birimleri etiketle: tek başına '5' yazarsan 5 KB mı 5 MB mı olduğunu sen bile karıştırabilirsin. Son olarak sık sorulan hesapları (QPS, peak QPS, storage, cache, sunucu sayısı) önceden pratik et.",
+      "key_points": [
+        "Yuvarla ve yaklaşık hesapla (99987/9.1 → 100.000/10)",
+        "Varsayımları yazılı tut",
+        "Her sayının yanına birim yaz (5 MB, 5 KB değil)",
+        "Sık sorulanlar: QPS, peak QPS, storage, cache, sunucu sayısı",
+        "Pratik yap: alıştırma mükemmelleştirir"
+      ],
+      "analogy": "Yemek tarifinde 'bir tutam tuz' demek yeterlidir, ama 'bir kaşık' derken çay kaşığı mı yemek kaşığı mı belirtmezsen yemek tuzlu olur — birim etiketi tam olarak budur.",
+      "visual": "Kara tahta: oyuncu karmaşık sayıyı yakalayıp 'yuvarlama mıknatısı'na sürükler, sayı titreyip yuvarlak hâline dönüşür. Birimsiz yazılan sayılar kırmızı soru işaretiyle yanıp söner."
+    }
+  ],
+  "flows": [
+    {
+      "name": "Tahmin akışı (genel kalıp)",
+      "steps": [
+        "Varsayımları topla ve yaz: MAU, günlük kullanım oranı, kişi başı işlem, medya oranı, kayıt boyutu, saklama süresi",
+        "DAU hesapla: MAU × günlük oran",
+        "QPS hesapla: DAU × günlük işlem / 86.400 saniye (yuvarlayarak)",
+        "Peak QPS hesapla: QPS × zirve çarpanı (örnekte 2)",
+        "Günlük depolama: DAU × işlem × medya oranı × boyut",
+        "Uzun vadeli depolama: günlük × 365 × yıl",
+        "Birimleri etiketle, sonucu mertebe olarak yorumla ve tasarım kararına bağla"
+      ]
+    },
+    {
+      "name": "Cıvıltı (Twitter örneği) QPS ve depolama hesabı",
+      "steps": [
+        "Varsayımlar: 300 milyon MAU, %50 günlük kullanım, kişi başı günde 2 tweet, tweet'lerin %10'u medya içerir, 5 yıl saklama",
+        "DAU = 300 milyon × %50 = 150 milyon",
+        "Tweet QPS = 150 milyon × 2 / 24 / 3600 ≈ 3.500",
+        "Peak QPS = 2 × QPS ≈ 7.000",
+        "Boyutlar: tweet_id 64 byte, text 140 byte, media 1 MB (yalnızca medya hesaplanır)",
+        "Medya/gün = 150 milyon × 2 × %10 × 1 MB = 30 TB",
+        "5 yıl = 30 TB × 365 × 5 ≈ 55 PB"
+      ]
+    },
+    {
+      "name": "Kullanılabilirlikten kesinti bütçesine",
+      "steps": [
+        "SLA hedefini seç (ör. %99,9)",
+        "Kesinti oranı = 1 − A (ör. 0,001)",
+        "Günlük kesinti = oran × 86.400 sn (ör. 86,4 sn = 1,44 dk)",
+        "Yıllık kesinti = oran × 365,25 × 86.400 sn (ör. ~8,77 saat)",
+        "Bu bütçenin mimariye etkisini tartış (yedeklilik, failover)"
+      ]
+    }
+  ],
+  "numbers": [
+    {
+      "label": "1 byte",
+      "value": "8 bit; 1 ASCII karakter = 1 byte",
+      "note": "Metin boyutu hesaplarının temel birimi"
+    },
+    {
+      "label": "2^10",
+      "value": "≈ 1 Bin → 1 Kilobyte (KB)",
+      "note": "Ondalık yaklaşım hesabı hızlandırır"
+    },
+    {
+      "label": "2^20",
+      "value": "≈ 1 Milyon → 1 Megabyte (MB)",
+      "note": "Medya dosyası mertebesi"
+    },
+    {
+      "label": "2^30",
+      "value": "≈ 1 Milyar → 1 Gigabyte (GB)",
+      "note": "Sunucu belleği mertebesi"
+    },
+    {
+      "label": "2^40",
+      "value": "≈ 1 Trilyon → 1 Terabyte (TB)",
+      "note": "Günlük medya hacmi mertebesi (örnekte 30 TB/gün)"
+    },
+    {
+      "label": "2^50",
+      "value": "≈ 1 Katrilyon → 1 Petabyte (PB)",
+      "note": "Çok yıllık depolama mertebesi (örnekte ~55 PB)"
+    },
+    {
+      "label": "L1 cache reference",
+      "value": "0,5 ns",
+      "note": "En hızlı erişim; ölçeklemenin referans noktası"
+    },
+    {
+      "label": "Branch mispredict",
+      "value": "5 ns",
+      "note": "CPU seviyesindeki küçük gecikme"
+    },
+    {
+      "label": "L2 cache reference",
+      "value": "7 ns",
+      "note": "L1'den ~14 kat yavaş"
+    },
+    {
+      "label": "Mutex lock/unlock",
+      "value": "100 ns",
+      "note": "Kilitlerin bile bir maliyeti var"
+    },
+    {
+      "label": "Main memory reference",
+      "value": "100 ns",
+      "note": "Bellek hâlâ diskten kat kat hızlı"
+    },
+    {
+      "label": "Compress 1K bytes with Zippy",
+      "value": "10.000 ns = 10 µs",
+      "note": "Basit sıkıştırma ucuzdur"
+    },
+    {
+      "label": "Send 2K bytes over 1 Gbps network",
+      "value": "20.000 ns = 20 µs",
+      "note": "Veri merkezi içi ağ transferi"
+    },
+    {
+      "label": "Read 1 MB sequentially from memory",
+      "value": "250.000 ns = 250 µs",
+      "note": "Bellekten toplu okuma"
+    },
+    {
+      "label": "Round trip within the same datacenter",
+      "value": "500.000 ns = 500 µs",
+      "note": "Servisler arası çağrının taban maliyeti"
+    },
+    {
+      "label": "Disk seek",
+      "value": "10.000.000 ns = 10 ms",
+      "note": "Kaçınılması gereken pahalı işlem"
+    },
+    {
+      "label": "Read 1 MB sequentially from the network",
+      "value": "10.000.000 ns = 10 ms",
+      "note": "Ağdan toplu okuma"
+    },
+    {
+      "label": "Read 1 MB sequentially from disk",
+      "value": "30.000.000 ns = 30 ms",
+      "note": "Bellekten 1 MB okumanın ~120 katı"
+    },
+    {
+      "label": "Send packet CA → Netherlands → CA",
+      "value": "150.000.000 ns = 150 ms",
+      "note": "Kıtalar arası gidiş-dönüş; bölgeler arası replikasyonun maliyeti"
+    },
+    {
+      "label": "Zaman birimleri",
+      "value": "1 ns = 10^-9 s; 1 µs = 10^-6 s = 1.000 ns; 1 ms = 10^-3 s = 1.000 µs = 1.000.000 ns",
+      "note": "Birim çevirisi hatası en yaygın tuzak"
+    },
+    {
+      "label": "2020 görselleştirmesi (Figure 2-1)",
+      "value": "L1 1 ns; branch mispredict 3 ns; L2 4 ns; mutex 17 ns; main memory 100 ns; Zippy 1KB 2.000 ns ≈ 2 µs; 2.000 byte commodity network 44 ns; SSD random read 16.000 ns ≈ 16 µs; 1 MB memory 3.000 ns ≈ 3 µs; datacenter round trip 500.000 ns ≈ 500 µs; 1 MB SSD 49.000 ns ≈ 49 µs; disk seek 2.000.000 ns ≈ 2 ms; 1 MB disk 825.000 ns ≈ 825 µs; CA–Netherlands 150.000.000 ns ≈ 150 ms",
+      "note": "Değerler yıllar içinde değişse de sıralama korunur"
+    },
+    {
+      "label": "%99",
+      "value": "14,40 dk/gün; 1,68 saat/hafta; 7,31 saat/ay; 3,65 gün/yıl",
+      "note": "Two nines"
+    },
+    {
+      "label": "%99,9",
+      "value": "1,44 dk/gün; 10,08 dk/hafta; 43,83 dk/ay; 8,77 saat/yıl",
+      "note": "Büyük bulut sağlayıcılarının SLA tabanı"
+    },
+    {
+      "label": "%99,99",
+      "value": "8,64 sn/gün; 1,01 dk/hafta; 4,38 dk/ay; 52,60 dk/yıl",
+      "note": "Four nines"
+    },
+    {
+      "label": "%99,999",
+      "value": "864,00 ms/gün; 6,05 sn/hafta; 26,30 sn/ay; 5,26 dk/yıl",
+      "note": "Five nines"
+    },
+    {
+      "label": "%99,9999",
+      "value": "86,40 ms/gün; 604,80 ms/hafta; 2,63 sn/ay; 31,56 sn/yıl",
+      "note": "Six nines"
+    },
+    {
+      "label": "Bulut SLA'ları",
+      "value": "%99,9 veya üzeri (Amazon, Google, Microsoft)",
+      "note": "Sektör referans noktası"
+    },
+    {
+      "label": "Örnek varsayımlar",
+      "value": "300M MAU; %50 günlük; 2 tweet/gün; %10 medya; 5 yıl",
+      "note": "Gerçek Twitter verisi değil, alıştırma sayıları"
+    },
+    {
+      "label": "DAU",
+      "value": "300M × %50 = 150M",
+      "note": "Tüm hesabın başlangıç noktası"
+    },
+    {
+      "label": "Tweet QPS",
+      "value": "150M × 2 / 24 / 3600 ≈ 3.500",
+      "note": "Ortalama yük"
+    },
+    {
+      "label": "Peak QPS",
+      "value": "2 × QPS ≈ 7.000",
+      "note": "Kapasite planlaması zirveye göre"
+    },
+    {
+      "label": "Tweet boyutu",
+      "value": "tweet_id 64 B; text 140 B; media 1 MB",
+      "note": "Medya diğerlerini ezer"
+    },
+    {
+      "label": "Günlük medya",
+      "value": "150M × 2 × %10 × 1 MB = 30 TB/gün",
+      "note": "Depolama hızının göstergesi"
+    },
+    {
+      "label": "5 yıllık medya",
+      "value": "30 TB × 365 × 5 ≈ 55 PB",
+      "note": "Uzun vadeli depolama bütçesi"
+    },
+    {
+      "label": "Yuvarlama örneği",
+      "value": "99987 / 9.1 → 100.000 / 10 = 10.000",
+      "note": "Mülakatta kesinlik beklenmez"
+    },
+    {
+      "label": "Bir gündeki saniye",
+      "value": "24 × 3600 = 86.400",
+      "note": "QPS hesabının paydası"
+    }
+  ],
+  "tradeoffs": [
+    {
+      "topic": "Kesinlik mi, hız mı? (mülakatta hesaplama tarzı)",
+      "options": [
+        {
+          "name": "Tam hesap",
+          "pros": [
+            "Sayı kesin"
+          ],
+          "cons": [
+            "Değerli mülakat süresini yer",
+            "Hata yapma riski artar",
+            "Mülakatçı zaten kesinlik beklemiyor"
+          ]
+        },
+        {
+          "name": "Yuvarlama ve yaklaşıklık",
+          "pros": [
+            "Hızlı",
+            "Doğru mertebeyi verir",
+            "Düşünce sürecini göstermeye zaman kalır"
+          ],
+          "cons": [
+            "Küçük sapmalar olur (~3.472 yerine ~3.500)"
+          ]
+        }
+      ],
+      "verdict": "Mülakatta her zaman yuvarla; amaç tasarım kararını destekleyecek mertebeyi bulmak. Varsayım ve birimleri yazarak yuvarlamanın şeffaf olmasını sağla."
+    },
+    {
+      "topic": "Veriyi nerede tutmalı / nasıl taşımalı (gecikmelere göre)",
+      "options": [
+        {
+          "name": "Bellek / cache",
+          "pros": [
+            "ns–µs mertebesinde erişim"
+          ],
+          "cons": [
+            "Pahalı ve sınırlı kapasite",
+            "Kalıcı değil"
+          ]
+        },
+        {
+          "name": "Disk",
+          "pros": [
+            "Ucuz ve kalıcı, büyük kapasite"
+          ],
+          "cons": [
+            "Seek ms mertebesinde; rastgele erişim pahalı"
+          ]
+        },
+        {
+          "name": "Uzak bölge / veri merkezi",
+          "pros": [
+            "Coğrafi dayanıklılık, kullanıcıya yakınlık"
+          ],
+          "cons": [
+            "Bölgeler arası gidiş-dönüş ~150 ms"
+          ]
+        }
+      ],
+      "verdict": "Sık okunan veriyi bellekte tut, disk seek'ten kaçın, internet üzerinden göndermeden önce sıkıştır, bölgeler arası çağrıları kritik yoldan çıkar."
+    },
+    {
+      "topic": "Kaç dokuz?",
+      "options": [
+        {
+          "name": "%99 – %99,9",
+          "pros": [
+            "Daha basit ve ucuz mimari"
+          ],
+          "cons": [
+            "Yılda saatlerden günlere kesinti"
+          ]
+        },
+        {
+          "name": "%99,99 ve üzeri",
+          "pros": [
+            "Yılda dakikalar/saniyeler mertebesinde kesinti"
+          ],
+          "cons": [
+            "Yedeklilik, çoklu veri merkezi ve operasyon maliyeti artar"
+          ]
+        }
+      ],
+      "verdict": "Müşteriye verilecek SLA'ya göre seç; bulut sağlayıcıları %99,9 ve üzerini taahhüt eder. Her ek dokuz kesintiyi 10 kat azaltır ama maliyeti de artırır."
+    }
+  ],
+  "simulation": {
+    "title": "Kapasite Kâhini: Peçete Hesabı Yarışı",
+    "goal": "3 senaryoda (Cıvıltı ve iki varyasyon) DAU, QPS, peak QPS, günlük depolama ve N yıllık depolamayı doğru birimle ve gerçek değerin ±%25'i içinde tahmin et, araya giren gecikme sıralama ve sezgi turlarını da tamamla; toplamda en az 400/500 puan ve 'birim hatası' sayısı 0 ile level'ı geç.",
+    "mechanic": "Ekranda peçete görünümlü bir hesap kartı ve bir sayaç (her senaryo için 120 saniye) vardır. Senaryo kartı varsayımları gösterir (MAU, günlük oran, kişi başı işlem, medya oranı, medya boyutu, saklama yılı, peak çarpanı). Oyuncu her adımda (1) sayıyı bir giriş kutusuna yazar veya 'mertebe tekerleği'nden seçer (ör. 3,5 × 10^3), (2) birim açılır menüsünden birim seçer (adet, istek/sn, KB, MB, GB, TB, PB). Her adım onaylandığında peçeteye el yazısı animasyonuyla formül satırı ve doğru değer eklenir; böylece sonraki adım bir önceki doğru değerden devam eder (hata zincirleme cezalandırılmaz). 'Yuvarla' butonu oyuncuya ara değeri yuvarlak sayıya çevirme yardımı verir (ör. 86.400 → ~10^5) ve +5 bonus verir çünkü bölüm yuvarlamayı teşvik eder. 'Varsayım notu' alanına en az bir not yazılırsa +10 bonus. Arka planda görsel bir veri merkezi var: QPS büyüdükçe sunucu rafları, depolama büyüdükçe disk konteynerleri animasyonla belirir. Hatalı tahminde (±%25 dışı) peçete kırmızı mürekkeple çizilir; yanlış birimde birim etiketi titrer ve 'Birim hatası!' rozeti düşer. Ek tur 'Gecikme Refleksi': 8 işlem kartı ekranda belirir, oyuncu 30 saniye içinde onları hızlıdan yavaşa sıralar.",
+    "params": "scenarioTimeSec=120; tolerance=0.25; peakFactor=2 (bölüm değeri); secondsPerDay=86400; daysPerYear=365; scenarios=[{name:'Cıvıltı', MAU:300e6, dailyRatio:0.5, actionsPerUser:2, mediaRatio:0.1, mediaSizeMB:1, years:5}, {name:'Fotoğrafçık', MAU:100e6, dailyRatio:0.4, actionsPerUser:3, mediaRatio:0.5, mediaSizeMB:2, years:3}, {name:'SesliNot', MAU:50e6, dailyRatio:0.6, actionsPerUser:5, mediaRatio:0.2, mediaSizeMB:0.5, years:10}]; pointsPerStep=20 (5 adım × 20 = 100/senaryo; 3 senaryo = 300 + 2 tur 'Gecikme Refleksi' × 100 = 200; toplam 500); roundingBonus=5; assumptionBonus=10",
+    "logic": "DAU = MAU * dailyRatio\nQPS = DAU * actionsPerUser / 86400\npeakQPS = peakFactor * QPS   // bölümde 2\nstoragePerDay_MB = DAU * actionsPerUser * mediaRatio * mediaSizeMB\nstoragePerDay_TB = storagePerDay_MB / 1e6   // ondalık yaklaşım: 1 TB ≈ 10^6 MB (2^10 ≈ 1000)\ntotal_PB = storagePerDay_TB * 365 * years / 1000\nCıvıltı kontrolü: DAU=150e6; QPS≈3472 (kabul ~3500); peak≈6944 (kabul ~7000); 30 TB/gün; 30*365*5=54.750 TB ≈ 55 PB.\nDoğrulama: score += 20 if |guess-true|/true <= 0.25 AND unit == expectedUnit (guess önce kullanıcı birimine göre normalize edilir; birim yanlışsa 0 puan ve unitErrors++).\nGecikme Refleksi doğru sıralama (Table 2-2): L1 cache 0.5ns < Branch mispredict 5ns < L2 cache 7ns < Mutex lock/unlock 100ns = Main memory 100ns (eşit; iki sıra da kabul) < Zippy 1KB 10µs < Send 2KB over 1Gbps 20µs < Read 1MB memory 250µs < Datacenter round trip 500µs < Disk seek 10ms = Read 1MB network 10ms (eşit; iki sıra da kabul) < Read 1MB disk 30ms < CA→NL→CA 150ms. Puan: Kendall-tau benzeri; her doğru komşu çifti +1, normalize edip tur başına 100 puana ölçekle (2 tur = 200).\nWin: totalScore >= 400 AND unitErrors == 0.",
+    "teaches": [
+      "back-of-envelope",
+      "qps-dau",
+      "storage-estimation",
+      "estimation-tips",
+      "power-of-two",
+      "latency-numbers"
+    ],
+    "three_d": "Three.js 'Gecikme Evreni': kameranın önünde logaritmik bir uzay yolu. Her işlem bir gezegen; L1 cache ana gemiye yapışık bir uydu, ana bellek yakındaki ay, veri merkezi içi round trip komşu gezegen, disk seek uzak bir dev gezegen, CA–Hollanda paketi galaksinin kıyısında bir yıldız. Oyuncu bir gezegene tıkladığında bir ışık parçacığı yola çıkar; seyahat süresi 'L1 = 1 saniye' ölçeğine göre ekranda sayaçla gösterilir (ör. disk seek ≈ 231 gün, CA–NL ≈ 9,5 yıl). Ayrıca 'Depo Kulesi' sahnesi: her gün eklenen 30 TB'lik bir blok kuleye eklenir; zaman hızlandırma ile 5 yılda ~55 PB'lik kule yükselir."
+  },
+  "mini_interactions": [
+    {
+      "concept": "latency-numbers",
+      "type": "drag-order",
+      "spec": "13 kartı en hızlıdan en yavaşa sırala. Doğru sıra (Table 2-2): 1) L1 cache reference 0,5 ns 2) Branch mispredict 5 ns 3) L2 cache reference 7 ns 4) Mutex lock/unlock 100 ns 5) Main memory reference 100 ns 6) Compress 1K bytes with Zippy 10 µs 7) Send 2K bytes over 1 Gbps network 20 µs 8) Read 1 MB sequentially from memory 250 µs 9) Round trip within same datacenter 500 µs 10) Disk seek 10 ms 11) Read 1 MB sequentially from network 10 ms 12) Read 1 MB sequentially from disk 30 ms 13) Send packet CA→Netherlands→CA 150 ms. Eşit olanlar (4–5 ve 10–11) yer değiştirebilir. Doğrulama sonrası her kartın yanında çubuk uzunluğu log ölçekle animasyonla belirir."
+    },
+    {
+      "concept": "power-of-two",
+      "type": "match-pairs",
+      "spec": "Sol sütun: 2^10, 2^20, 2^30, 2^40, 2^50. Sağ sütun karışık: 1 Bin/KB, 1 Milyon/MB, 1 Milyar/GB, 1 Trilyon/TB, 1 Katrilyon/PB. Doğru eşleşmeler sırayla. Bonus soru: '1 ASCII karakter kaç bit?' → 8."
+    },
+    {
+      "concept": "nines-table",
+      "type": "slider",
+      "spec": "Kullanılabilirlik slider'ı 5 durak: %99, %99,9, %99,99, %99,999, %99,9999. Her durakta gösterilen değerler: günlük kesinti 14,40 dk / 1,44 dk / 8,64 sn / 864 ms / 86,40 ms; yıllık kesinti 3,65 gün / 8,77 saat / 52,60 dk / 5,26 dk / 31,56 sn. Formül paneli: günlük = (1−A)×86.400 sn; yıllık = (1−A)×365,25×86.400 sn. Mini-görev: 'SLA'n %99,9; yıllık kesinti bütçen nedir?' → ~8,77 saat."
+    },
+    {
+      "concept": "qps-dau",
+      "type": "calculator",
+      "spec": "Adım adım hesaplayıcı (Cıvıltı örneği). Kullanıcı her kutuyu doldurur: DAU = 300M × 0,5 = 150M; QPS = 150M × 2 / 86.400 ≈ 3.500 (3.472 de kabul, tolerans ±%10); Peak = 2 × QPS ≈ 7.000; Medya/gün = 150M × 2 × 0,1 × 1 MB = 30 TB; 5 yıl = 30 TB × 365 × 5 ≈ 55 PB (54.750 TB). Her kutunun yanında birim seçici zorunlu."
+    },
+    {
+      "concept": "estimation-tips",
+      "type": "toggle",
+      "spec": "Mülakat sahnesinde 6 davranış kartı; her birini 'İyi alışkanlık' veya 'Tuzak' olarak işaretle. Doğru cevaplar: '99987/9.1'i 100.000/10 diye yuvarlamak' → İyi; 'Varsayımları tahtaya yazmak' → İyi; 'Sonucu sadece 5 diye yazmak, birim belirtmemek' → Tuzak; 'Karmaşık bölmeyi tam yapmak için 3 dakika harcamak' → Tuzak; 'QPS, peak QPS, storage, cache, sunucu sayısı hesaplarını önceden pratik etmek' → İyi; 'Mülakatçıya sürecini anlatmadan sadece sonucu söylemek' → Tuzak (bölüm sürecin sonuçtan önemli olduğunu söyler)."
+    },
+    {
+      "concept": "latency-conclusions",
+      "type": "sort-into-buckets",
+      "spec": "Kovalar: 'Yap' ve 'Kaçın'. Kartlar: 'Sık kullanılan veriyi bellekte tut' → Yap; 'Gereksiz disk seek' → Kaçın; 'İnternete göndermeden önce basit bir algoritmayla sıkıştır' → Yap; 'Her istekte başka kıtadaki veri merkezine senkron çağrı' → Kaçın; 'Sıkıştırmayı yavaş diye hiç kullanmamak' → Kaçın (basit sıkıştırma hızlıdır). Her doğru yerleşimde ilgili gecikme sayısı bir tooltip olarak gösterilir."
+    }
+  ],
+  "quiz": [
+    {
+      "q": "Bir log arşivinin 2^40 byte olduğu söyleniyor. Kaba hesapta bunu hangi birimle düşünürsün?",
+      "options": [
+        "Yaklaşık 1 GB",
+        "Yaklaşık 1 PB",
+        "Yaklaşık 1 TB",
+        "Yaklaşık 1 MB"
+      ],
+      "answer": 2,
+      "explain": "Table 2-1'e göre 2^40 ≈ 1 trilyon byte = 1 TB. 2^30 GB, 2^50 PB'dir; bir basamak kaydırmak 1000 kat hata demektir."
+    },
+    {
+      "q": "Aşağıdaki işlemlerden hangisi Table 2-2'ye göre EN YAVAŞ olanıdır?",
+      "options": [
+        "Disk seek",
+        "California → Hollanda → California paket gidiş-dönüşü",
+        "Aynı veri merkezi içinde round trip",
+        "Diskten 1 MB sıralı okuma"
+      ],
+      "answer": 1,
+      "explain": "Kıtalar arası paket 150 ms sürer. Diskten 1 MB okuma 30 ms, disk seek 10 ms, veri merkezi içi round trip 500 µs'dir. Disk yavaştır ama kıtalar arası ağ çok daha yavaştır."
+    },
+    {
+      "q": "Ödeme servisin için %99,99 kullanılabilirlik taahhüt ettin. Günlük kesinti bütçen yaklaşık ne kadardır?",
+      "options": [
+        "1,44 dakika",
+        "864 milisaniye",
+        "14,40 dakika",
+        "8,64 saniye"
+      ],
+      "answer": 3,
+      "explain": "(1 − 0,9999) × 86.400 sn = 8,64 sn. 1,44 dk %99,9'a, 864 ms %99,999'a, 14,40 dk %99'a aittir."
+    },
+    {
+      "q": "Yeni uygulaman Kuşbakışı'nın 100 milyon MAU'su var, kullanıcıların %40'ı her gün giriyor ve kişi başı günde 3 gönderi atıyor. Bölümdeki yöntemle (peak = 2 × ortalama) peak QPS yaklaşık kaçtır?",
+      "options": [
+        "~2.800",
+        "~1.400",
+        "~28.000",
+        "~700"
+      ],
+      "answer": 0,
+      "explain": "DAU = 100M × 0,4 = 40M; QPS = 40M × 3 / 86.400 ≈ 1.400; peak = 2 × 1.400 ≈ 2.800. ~1.400 ortalama QPS'tir, peak değil — tuzak seçenek budur."
+    },
+    {
+      "q": "Bölümdeki örnekte günlük medya depolaması 30 TB bulundu ve veri 5 yıl saklanıyor. Toplam medya depolaması yaklaşık ne kadardır?",
+      "options": [
+        "~5,5 PB",
+        "~150 TB",
+        "~55 PB",
+        "~550 PB"
+      ],
+      "answer": 2,
+      "explain": "30 TB × 365 × 5 = 54.750 TB ≈ 55 PB. 150 TB, 365 ile çarpmayı unutmak demektir; 5,5 ve 550 PB birim/basamak hatalarıdır."
+    },
+    {
+      "q": "Mülakatçı hesap sırasında '99987 / 9.1' gibi bir bölme çıkardı. Bölüme göre en doğru hamle hangisidir?",
+      "options": [
+        "Telefondan hesap makinesi istemek",
+        "Uzun bölmeyi kâğıtta tam olarak yapmak",
+        "Bu adımı atlayıp sonucu tahmin etmeden geçmek",
+        "100.000 / 10 diye yuvarlayıp ~10.000 demek"
+      ],
+      "answer": 3,
+      "explain": "Bölüm kesinlik beklenmediğini, yuvarlama ve yaklaşıklığın avantaj olarak kullanılması gerektiğini söyler. Tam bölme değerli zamanı yer; adımı atlamak ise süreci göstermez."
+    },
+    {
+      "q": "Hangisi bölümün gecikme sayılarından çıkardığı derslere AYKIRIDIR?",
+      "options": [
+        "Bellek hızlı, disk yavaştır",
+        "Sıkıştırma pahalı olduğu için veriyi internete sıkıştırmadan göndermek gerekir",
+        "Mümkünse disk seek'ten kaçınmak gerekir",
+        "Bölgeler arası veri merkezleri arasında veri göndermek zaman alır"
+      ],
+      "answer": 1,
+      "explain": "Bölüm basit sıkıştırma algoritmalarının hızlı olduğunu ve mümkünse internete göndermeden önce sıkıştırmayı önerir (Zippy ile 1KB ~10 µs, kıtalar arası paket ~150 ms). Diğer üçü doğrudan bölümün çıkarımlarıdır."
+    },
+    {
+      "q": "SLA (Service Level Agreement) en iyi nasıl tanımlanır?",
+      "options": [
+        "Hizmet sağlayıcı ile müşteri arasında sunulacak uptime seviyesini resmî olarak belirleyen anlaşma",
+        "Bir sistemin saniyede işleyebildiği istek sayısı",
+        "Sunucular arası gecikmeyi ölçen bir ağ protokolü",
+        "Veri merkezleri arasında veri kopyalama stratejisi"
+      ],
+      "answer": 0,
+      "explain": "SLA, uptime taahhüdünün resmî tanımıdır. QPS saniyedeki istek, replikasyon ise ayrı kavramlardır."
+    },
+    {
+      "q": "Tahtaya depolama hesabı sonucunu sadece '5' olarak yazdın ve birkaç dakika sonra 5 KB mı 5 MB mı olduğunu hatırlamıyorsun. Hangi ipucunu ihlal ettin?",
+      "options": [
+        "Rounding and approximation",
+        "Label your units",
+        "Write down your assumptions",
+        "Commonly asked estimations"
+      ],
+      "answer": 1,
+      "explain": "Birim etiketlemek belirsizliği ortadan kaldırır. Varsayım yazmak da önemli ama buradaki sorun sayının biriminin olmaması."
+    },
+    {
+      "q": "1 milisaniye kaç nanosaniyedir?",
+      "options": [
+        "1.000",
+        "1.000.000.000",
+        "10.000",
+        "1.000.000"
+      ],
+      "answer": 3,
+      "explain": "1 ms = 1.000 µs ve 1 µs = 1.000 ns, dolayısıyla 1 ms = 1.000.000 ns. 1.000 ns = 1 µs'dir."
+    },
+    {
+      "q": "Bölüm, büyük bulut sağlayıcılarının (Amazon, Google, Microsoft) SLA'larını hangi seviyede belirlediğini söyler?",
+      "options": [
+        "%99 veya üzeri",
+        "%99,9 veya üzeri",
+        "Tam olarak %100",
+        "%95 civarı"
+      ],
+      "answer": 1,
+      "explain": "Bölüm bu sağlayıcıların SLA'larını %99,9 veya üzerinde belirlediğini belirtir. %100 sıfır kesinti demektir ve pratikte taahhüt edilmez."
+    },
+    {
+      "q": "Sistemin günlük ortalama QPS'i 3.500. Sunucu kapasitesini planlarken bölümdeki örneğe göre hangi değeri baz almalısın?",
+      "options": [
+        "Peak QPS ≈ 7.000",
+        "Ortalama QPS = 3.500",
+        "Aylık toplam istek sayısı",
+        "MAU sayısı"
+      ],
+      "answer": 0,
+      "explain": "Trafik gün içinde dalgalanır; örnek peak'i ortalamanın 2 katı (~7.000) alır ve sık sorulan tahminler arasında peak QPS özellikle anılır. Ortalamaya göre planlamak zirvede sistemi boğar."
+    }
+  ],
+  "interview_tips": [
+    "Peçete hesabı bir süreç sınavıdır: sonuçtan çok düşünme adımlarını yüksek sesle göster.",
+    "Kesinlik bekleme ve kendini yorma: sayıları yuvarla (86.400 → ~10^5, 99987/9.1 → 100.000/10).",
+    "Varsayımlarını tahtaya yaz; ileride tasarım kararlarında onlara referans vereceksin.",
+    "Her sayıya birim ekle; KB/MB karışıklığı 1000 kat hataya yol açar.",
+    "Sık sorulan hesapları önceden çalış: QPS, peak QPS, storage, cache, sunucu sayısı.",
+    "Baskın kalemi bul: örnekte metin ve id yerine sadece medya depolaması hesaplandı.",
+    "Gecikme sayılarını mertebe olarak ezberle: bellek ns, veri merkezi içi µs, disk ms, kıtalar arası ~150 ms; tasarımda cache, sıkıştırma ve bölge seçimini bu sayılarla gerekçelendir.",
+    "SLA konuşulursa 'kaç dokuz' sorusunu kesinti süresine çevirip mimariye etkisini anlat.",
+    "Hesaba dalmadan önce mülakatçıya gerekip gerekmediğini sor (bkz. Level 3 çerçevesi)."
+  ],
+  "glossary": [
+    {
+      "term": "Back-of-the-envelope estimation",
+      "tr": "Düşünce deneyi ve bilinen performans sayılarıyla yapılan hızlı kaba kapasite hesabı"
+    },
+    {
+      "term": "Bit / Byte",
+      "tr": "Bit en küçük veri birimi; 8 bit = 1 byte"
+    },
+    {
+      "term": "ASCII",
+      "tr": "Her karakteri 1 byte ile temsil eden temel karakter kodlaması"
+    },
+    {
+      "term": "KB / MB / GB / TB / PB",
+      "tr": "Yaklaşık 2^10 / 2^20 / 2^30 / 2^40 / 2^50 byte"
+    },
+    {
+      "term": "Latency",
+      "tr": "Gecikme; bir işlemin tamamlanması için geçen süre"
+    },
+    {
+      "term": "ns / µs / ms",
+      "tr": "Nanosaniye (10^-9 s) / mikrosaniye (10^-6 s) / milisaniye (10^-3 s)"
+    },
+    {
+      "term": "L1 / L2 cache",
+      "tr": "İşlemciye en yakın, çok hızlı küçük bellek katmanları"
+    },
+    {
+      "term": "Branch mispredict",
+      "tr": "İşlemcinin dallanma tahmininin yanlış çıkması ve boşa giden döngüler"
+    },
+    {
+      "term": "Mutex",
+      "tr": "Paylaşılan kaynağa aynı anda tek iş parçacığının erişmesini sağlayan kilit"
+    },
+    {
+      "term": "Disk seek",
+      "tr": "Diskin okuma kafasının veriye konumlanması; pahalı işlem"
+    },
+    {
+      "term": "Zippy",
+      "tr": "Bölümde geçen hızlı, basit bir sıkıştırma algoritması"
+    },
+    {
+      "term": "Round trip",
+      "tr": "Bir paketin gidip geri dönmesi için geçen toplam süre"
+    },
+    {
+      "term": "High availability",
+      "tr": "Sistemin uzun süre kesintisiz çalışabilme yeteneği"
+    },
+    {
+      "term": "Uptime / Downtime",
+      "tr": "Sistemin çalıştığı süre / hizmet veremediği süre"
+    },
+    {
+      "term": "SLA",
+      "tr": "Sağlayıcının müşteriye vaat ettiği uptime seviyesini tanımlayan resmî anlaşma"
+    },
+    {
+      "term": "Nines",
+      "tr": "Kullanılabilirliği dokuz sayısıyla ifade etme (%99,9 = three nines)"
+    },
+    {
+      "term": "MAU / DAU",
+      "tr": "Aylık / günlük aktif kullanıcı sayısı"
+    },
+    {
+      "term": "QPS",
+      "tr": "Query per second; saniyedeki istek/sorgu sayısı"
+    },
+    {
+      "term": "Peak QPS",
+      "tr": "En yoğun anda saniyedeki istek sayısı (örnekte ortalamanın 2 katı)"
+    },
+    {
+      "term": "SSD",
+      "tr": "Hareketli parçası olmayan, diske göre çok daha hızlı rastgele okuma sunan depolama"
+    }
+  ]
+}

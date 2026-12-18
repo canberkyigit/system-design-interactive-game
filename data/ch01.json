@@ -1,0 +1,1211 @@
+{
+  "id": 1,
+  "title_en": "Scale From Zero To Millions Of Users",
+  "title_tr": "Sıfırdan Milyonlara",
+  "tagline": "Bu level'ın sonunda tek bir sunucuda çalışan bir uygulamayı adım adım milyonlarca kullanıcıya dayanacak bir mimariye büyütebilecek ve her adımın nedenini mülakatta savunabileceksin.",
+  "story": "Tebrikler Mimar, fotoğraf paylaşım uygulaması Pikselya bugün yayında ve şimdilik her şey bodrumdaki tek bir sunucuda dönüyor. Yatırımcı toplantısından sonra trafik dalga dalga gelecek: önce yüzlerce, sonra binlerce, sonunda milyonlarca kullanıcı. Görevin, her dalga gelmeden önce mimariye doğru parçayı eklemek ve Pikselya'yı hiç çökmeden dünyaya açmak. Unutma: her parça bir sorunu çözer ama yeni bir soru doğurur.",
+  "builds_on": [],
+  "concepts": [
+    {
+      "id": "single-server",
+      "name": "Single server setup — Tek sunuculu kurulum",
+      "explain": "Her büyük sistem mütevazı bir başlangıçla doğar: web uygulaması, veritabanı, cache, hepsi tek bir makinede çalışır. Bu kurulum kurması ve anlaması en kolay olanıdır, bu yüzden yolculuğun ilk durağıdır. Ama her şey tek kutuda olduğu için o kutunun gücü sistemin tavanıdır; kutu düşerse her şey düşer. Bu level boyunca bu tek kutuyu parçalara ayırıp her parçayı ayrı ayrı büyüteceğiz.",
+      "key_points": [
+        "Artı: basit, ucuz, hızlı başlangıç",
+        "Eksi: tek arıza noktası, kapasite tek makineyle sınırlı",
+        "Tasarım yolculuğunun başlangıç noktası; mülakatta da çoğu zaman buradan başlanıp büyütülür"
+      ],
+      "analogy": "Mahalledeki tek kişilik büfe: aşçı, kasiyer ve garson aynı kişi. Müşteri azken harika, kuyruk uzayınca her şey tıkanır; büfeci hastalanırsa dükkan kapanır.",
+      "visual": "Ortada tek bir sunucu kulesi; içinde üç renkli blok (web app, DB, cache). Sol tarafta tarayıcı ve telefon ikonları. Kullanıcı sayısı arttıkça kulenin CPU barı kırmızıya döner ve paketler kulenin önünde birikmeye başlar. Öğrenci şunu fark etmeli: tüm yük tek noktada toplanıyor."
+    },
+    {
+      "id": "dns-request-flow",
+      "name": "DNS & request flow — Alan adı çözümleme ve istek akışı",
+      "explain": "Kullanıcı api.mysite.com gibi bir alan adı yazar; makineler ise IP adresiyle konuşur. Bu çeviriyi DNS (Domain Name System) yapar ve genelde bizim sunucularımızda değil, ücretli bir üçüncü parti hizmette barınır. DNS tarayıcıya veya mobil uygulamaya bir IP döner (örnekte 15.125.23.214). İstemci bu IP'yi öğrendikten sonra HTTP isteğini doğrudan web sunucusuna gönderir, sunucu da render edilecek HTML sayfası ya da JSON yanıt döner.",
+      "key_points": [
+        "DNS genelde dışarıdan alınan ücretli bir hizmettir",
+        "Akış: alan adı → DNS → IP → HTTP isteği → HTML/JSON yanıt",
+        "İleride DNS, load balancer'ın public IP'sini döndürecek; daha da ileride geoDNS ile kullanıcıyı en yakın veri merkezine yönlendirecek"
+      ],
+      "analogy": "Telefon rehberi: arkadaşının adını bilirsin ama aramak için numarasına ihtiyacın var. Rehber (DNS) numarayı verir, sonra doğrudan arkadaşını ararsın.",
+      "visual": "4 adımlı animasyon: (1) telefon ikonundan DNS bulutuna 'api.mysite.com' etiketli paket gider, (2) DNS'ten '15.125.23.214' etiketli paket geri döner, (3) telefon bu IP'ye HTTP paketi yollar, (4) sunucudan JSON zarfı geri gelir. Her adımda numara rozeti yanar."
+    },
+    {
+      "id": "traffic-sources-api",
+      "name": "Traffic sources: web app & mobile app (HTTP + JSON API) — Trafiğin kaynakları",
+      "explain": "Sunucuya gelen trafik iki kaynaktan beslenir: web uygulaması ve mobil uygulama. Web uygulaması iş mantığı ve depolama için sunucu tarafı diller (Java, Python vb.), sunumu için ise istemci tarafında HTML ve JavaScript kullanır. Mobil uygulama sunucuyla HTTP üzerinden konuşur ve veriyi çoğunlukla JSON formatında alır, çünkü JSON sade ve kolay işlenir. Örneğin GET /users/12 çağrısı id'si 12 olan kullanıcı nesnesini JSON olarak getirir.",
+      "key_points": [
+        "Web: sunucu tarafı dil + istemci tarafında HTML/JS",
+        "Mobil: HTTP protokolü, yanıt formatı genelde JSON",
+        "Örnek uç nokta: GET /users/12 → id=12 kullanıcı nesnesi (id, ad, soyad, adres, telefon listesi gibi alanlar)"
+      ],
+      "analogy": "Aynı mutfağa iki kapıdan sipariş gelir: salondaki garson (web) tabağı süsleyip sunar, paket servis kuryesi (mobil) ise yemeği standart bir kutuda (JSON) alır.",
+      "visual": "İki şerit: tarayıcıdan gelen paketler 'HTML' etiketiyle, telefondan gelenler '{ }' JSON etiketiyle web sunucusuna girer. GET /users/12 paketine tıklanınca küçük bir JSON nesnesi açılır (id, firstName, address.city, phoneNumbers[] gibi alanlar)."
+    },
+    {
+      "id": "web-data-tier-split",
+      "name": "Web tier / Data tier separation — Web ve veri katmanını ayırmak",
+      "explain": "Kullanıcı sayısı artınca tek sunucu yetmez ve ilk mantıklı bölünme yapılır: bir sunucu web/mobil trafiğini karşılar, diğeri veritabanını taşır. Böylece web katmanı (web tier) ve veri katmanı (data tier) birbirinden bağımsız ölçeklenebilir. Web sunucusu veritabanına okuma/yazma/güncelleme istekleri gönderir, veritabanı da veriyi döndürür. Bu ayrım, sonraki tüm ölçekleme adımlarının temelidir.",
+      "key_points": [
+        "Her katman kendi ihtiyacına göre büyütülür",
+        "Web sunucusu ↔ DB arasında read/write/update ve return data akışı",
+        "Sonraki adımlarda web tier'a load balancer, data tier'a replication eklenecek"
+      ],
+      "analogy": "Restoranda mutfak ile depoyu ayırmak: depo büyüdü diye ocak sayısını artırmak zorunda kalmazsın, ikisi ayrı ayrı genişler.",
+      "visual": "Tek kule ikiye bölünür (yarma animasyonu): yeşil 'Web server' ve mavi 'DB' silindiri. Aralarında çift yönlü oklar: 'read/write/update' ve 'return data'. Altta iki ayrı kaydırıcı: web kapasitesi ve DB kapasitesi bağımsız artırılabilir."
+    },
+    {
+      "id": "sql-vs-nosql",
+      "name": "Relational (SQL) vs Non-relational (NoSQL) databases — İlişkisel ve ilişkisel olmayan veritabanları",
+      "explain": "İlişkisel veritabanları (RDBMS / SQL) veriyi tablolar ve satırlar halinde tutar; SQL ile farklı tablolar arasında join yapabilirsin. MySQL, Oracle, PostgreSQL bunların bilinen örnekleridir. NoSQL veritabanları ise dört aileye ayrılır: key-value store, graph store, column store ve document store; CouchDB, Neo4j, Cassandra, HBase, DynamoDB örnek verilebilir ve genelde join desteklemezler. Kırk yılı aşkın süredir sahada kendini kanıtladığı için çoğu geliştirici için varsayılan seçim ilişkisel veritabanıdır. Ama çok düşük gecikme gerekiyorsa, veri yapılandırılmamışsa veya ilişkisel değilse, sadece serialize/deserialize (JSON, XML, YAML) yapılacaksa ya da devasa miktarda veri saklanacaksa NoSQL doğru seçim olabilir.",
+      "key_points": [
+        "SQL: tablo + satır, join var, 40+ yıllık olgunluk, çoğu durumda varsayılan",
+        "NoSQL'in 4 kategorisi: key-value, graph, column, document",
+        "NoSQL'de join genelde yok",
+        "NoSQL'i düşün: süper düşük gecikme, yapılandırılmamış/ilişkisel olmayan veri, sadece serileştirme, çok büyük veri hacmi"
+      ],
+      "analogy": "SQL, bölmeleri ve etiketleri olan düzenli bir dosya dolabı; dosyalar arasında çapraz referans kurabilirsin. NoSQL ise ihtiyaca göre seçilen depolar: anahtarlık panosu (key-value), arkadaşlık haritası (graph), sütun sütun raflar (column), klasör dolu çekmece (document).",
+      "visual": "İki bölmeli sahne: solda birbirine çizgilerle bağlı tablolar (join animasyonu: iki tablodan satırlar birleşip yeni satır oluşturur). Sağda dört kutucuk: anahtar-değer kilit ikonları, düğüm-kenar grafiği, sütun blokları, JSON belgeleri. Bir 'join' paketi NoSQL tarafına atılırsa kırmızı çarpıyla geri seker."
+    },
+    {
+      "id": "vertical-vs-horizontal",
+      "name": "Vertical scaling (scale up) vs Horizontal scaling (scale out) — Dikey ve yatay ölçekleme",
+      "explain": "Dikey ölçekleme mevcut sunucuya daha fazla CPU, RAM gibi güç eklemektir; yatay ölçekleme ise kaynak havuzuna yeni sunucular eklemektir. Trafik düşükken dikey ölçekleme harika bir seçenektir, çünkü en büyük avantajı basitliğidir. Ancak iki ciddi sınırı vardır: tek bir makineye sınırsız CPU ve bellek takamazsın (donanım tavanı) ve tek makine olduğu için failover ya da yedeklilik yoktur, makine düşerse site de düşer. Bu yüzden büyük ölçekli uygulamalarda yatay ölçekleme tercih edilir.",
+      "key_points": [
+        "Dikey: basit, düşük trafikte ideal",
+        "Dikey: donanım tavanı var, failover/redundancy yok",
+        "Yatay: büyük ölçek için tercih edilen yol, ama trafiği dağıtacak bir mekanizma (load balancer) gerektirir"
+      ],
+      "analogy": "Dikey: tek bir atı sürekli daha güçlü bir atla değiştirmek; bir noktada daha güçlüsü yok. Yatay: arabaya yeni atlar koşmak; biri topallarsa diğerleri çekmeye devam eder.",
+      "visual": "Solda tek bir sunucu kulesi yukarı doğru uzar (RAM/CPU çubukları büyür) ve tavandaki kırmızı 'donanım limiti' çizgisine çarpar. Sağda aynı boyutta sunucular yan yana çoğalır. 'Sunucuyu düşür' butonuna basınca solda tüm sistem kararır, sağda sadece bir kule söner."
+    },
+    {
+      "id": "load-balancer",
+      "name": "Load balancer — Yük dengeleyici",
+      "explain": "Kullanıcılar doğrudan web sunucusuna bağlıyken sunucu düşerse site erişilemez, sunucu limitine ulaşırsa yanıtlar yavaşlar ya da bağlantılar başarısız olur. Load balancer gelen trafiği load-balanced set içindeki web sunucularına eşit şekilde dağıtarak bu iki sorunu çözer. Kullanıcılar artık load balancer'ın public IP'sine bağlanır; web sunucuları dışarıdan doğrudan erişilemez hale gelir. Güvenlik için load balancer sunucularla private IP üzerinden konuşur; private IP yalnızca aynı ağdaki sunucular arasında erişilebilir, internetten erişilemez. Bir sunucu düşerse trafik diğerine yönlenir ve havuza yeni sağlıklı bir sunucu eklenir; trafik artarsa havuza sunucu eklemek yeterlidir, load balancer onlara otomatik olarak istek göndermeye başlar.",
+      "key_points": [
+        "Failover sağlar ve web tier'ın availability'sini artırır",
+        "Public IP sadece load balancer'da; sunucular private IP ile (ör. 10.0.0.1, 10.0.0.2) erişilir",
+        "Kapasite artırmak = havuza sunucu eklemek",
+        "Web tier çözüldü ama data tier hâlâ tek veritabanı: sıradaki problem"
+      ],
+      "analogy": "Bankadaki sıra numaratörü: müşteriler veznedarları seçmez, numaratör boş veznedara yönlendirir. Bir veznedar molaya çıkarsa numaratör onu atlar; yoğunlukta yeni vezne açmak yeterlidir.",
+      "visual": "DNS tablosunda 'mywebsite.com → 88.88.88.1' satırı. Paketler 88.88.88.1 etiketli load balancer'a gelir ve iki sunucuya (10.0.0.1, 10.0.0.2) dönüşümlü akar. Sunucular etrafında 'özel ağ' çiti çizilidir; dışarıdan gelen ve sunucuya doğrudan gitmeye çalışan paket çite çarpar. Server 1 kapatılınca tüm akış Server 2'ye kayar, sonra yeni bir sunucu havuza 'pop' animasyonuyla eklenir."
+    },
+    {
+      "id": "single-point-of-failure",
+      "name": "SPOF (Single Point of Failure) — Tek arıza noktası",
+      "explain": "Tek arıza noktası, bozulduğunda tüm sistemi durduran bileşendir. Bu level'daki neredeyse her adım bir SPOF'u ortadan kaldırma hikayesidir: tek web sunucusu, tek veritabanı, tek cache sunucusu, tek veri merkezi. Çözümün özü her katmanda yedeklilik (redundancy) kurmaktır. Cache için kitap, farklı veri merkezlerine dağılmış birden fazla cache sunucusu kullanmayı ve gereken belleği belirli bir yüzde fazlasıyla ayırmayı (overprovision) önerir.",
+      "key_points": [
+        "SPOF = tek başına düştüğünde her şeyi düşüren parça",
+        "Çözüm: her katmanda redundancy (özet listesindeki 'build redundancy at every tier')",
+        "Cache SPOF'u için: birden çok cache sunucusu + farklı veri merkezleri + bellekte fazladan pay"
+      ],
+      "analogy": "Tüm evin elektriği tek bir sigortaya bağlıysa o sigorta attığında her şey kararır.",
+      "visual": "Bilgisayarlar ve bir dizüstü tek bir router üzerinden uygulama sunucusuna bağlı; router etrafında kırmızı halka. Router'a tıklayınca tüm bağlantılar kopar. 'Yedek ekle' butonu ikinci bir yol çizer; tekrar tıklayınca trafik alternatif yoldan akmaya devam eder."
+    },
+    {
+      "id": "db-replication",
+      "name": "Database replication (master/slave) — Veritabanı replikasyonu",
+      "explain": "Tek veritabanı hem tek arıza noktasıdır hem de tüm okuma-yazma yükünü sırtlar. Replikasyon bu yükü bölüştürür: bir asıl kopya (master) ve ondan beslenen yardımcı kopyalar (slave) kurulur. Veriyi değiştiren her şey (ekleme, silme, güncelleme) yalnızca master'a gider; slave'ler master'daki değişiklikleri kendilerine kopyalar ve sadece okuma sorgularına cevap verir. Tipik bir uygulamada okuma, yazmadan kat kat fazla olduğundan slave sayısı genellikle master'dan fazladır. Kazanç üç başlıkta toplanır: okumalar birden fazla makineye yayıldığı için daha çok sorgu aynı anda işlenir (performans); veri farklı yerlerde kopyalandığı için bir sunucu deprem ya da tayfun gibi bir felakette yok olsa bile veri kaybolmaz (güvenilirlik); bir veritabanı devre dışı kalsa bile diğer kopyadan okunarak site çalışmaya devam eder (yüksek erişilebilirlik).",
+      "key_points": [
+        "Yazmalar → master, okumalar → slave",
+        "Okuma ağırlıklı iş yükü nedeniyle çok sayıda slave",
+        "Kazanımlar: performans, güvenilirlik, yüksek erişilebilirlik",
+        "Veri birden çok konuma kopyalandığı için felakette veri kaybı riski azalır"
+      ],
+      "analogy": "Bir kütüphanenin ana kataloğu (master) sadece kütüphaneci tarafından güncellenir; şubelerdeki kopya kataloglar (slave) ziyaretçilerin bakması içindir ve ana katalogdan düzenli güncellenir.",
+      "visual": "Web sunucuları kümesinden mavi 'writes' oku tek Master DB'ye, yeşil 'reads' okları üç Slave DB'ye gider. Master'dan slave'lere 'DB replication' çizgileri boyunca küçük veri paketleri akar. Okuma/yazma oranı kaydırıcısı (ör. 10:1) arttıkça yeşil okların kalınlığı artar ve slave ekleme butonu parlar."
+    },
+    {
+      "id": "replication-failover",
+      "name": "Replication failover & master promotion — Veritabanı düştüğünde ne olur?",
+      "explain": "Slave düşerse: tek slave varsa okumalar geçici olarak master'a yönlendirilir ve sorun fark edilince yeni bir slave eskisinin yerini alır; birden çok slave varsa okumalar diğer sağlıklı slave'lere kayar ve düşenin yerine yeni sunucu konur. Master düşerse: bir slave yeni master'a terfi ettirilir, tüm veritabanı işlemleri geçici olarak bu yeni master'da yürür ve replikasyon için hemen yeni bir slave eklenir. Gerçek üretim ortamında terfi daha zordur, çünkü slave'deki veri güncel olmayabilir; eksik veriyi tamamlamak için veri kurtarma (data recovery) script'leri çalıştırmak gerekir. Multi-master ve circular replication gibi yöntemler yardımcı olabilir ama daha karmaşıktır ve kitabın kapsamı dışındadır.",
+      "key_points": [
+        "Tek slave düşerse okumalar geçici olarak master'a",
+        "Çok slave varsa okumalar diğer slave'lere",
+        "Master düşerse slave terfi eder; yeni slave hemen eklenir",
+        "Tuzak: slave geride kalmış olabilir → recovery script gerekir",
+        "Multi-master / circular replication: daha karmaşık, kapsam dışı"
+      ],
+      "analogy": "Takım kaptanı sakatlanınca yardımcı kaptan kolluğu takar; ama soyunma odasındaki son taktik değişikliğini duymamış olabilir, eksik bilgiyi sonradan tamamlamak gerekir.",
+      "visual": "Adım adım animasyon: Slave1'e yıldırım düşer → okuma okları Slave2/Slave3'e kayar. Sonra Master'a yıldırım → Slave1 taç takar ve büyüyerek master pozisyonuna kayar, yeni bir boş slave belirir. Terfi eden slave'in üzerinde 'son 3 yazma eksik' rozeti çıkar; 'Recovery script çalıştır' butonuna basınca rozet yeşile döner."
+    },
+    {
+      "id": "cache-tier",
+      "name": "Cache tier & read-through cache — Önbellek katmanı",
+      "explain": "Cache, pahalı yanıtların veya sık erişilen verinin sonuçlarını bellekte tutan geçici bir depolama alanıdır; böylece sonraki istekler çok daha hızlı karşılanır. Her sayfa yüklemesinde veritabanına tekrar tekrar gitmek performansı ciddi şekilde düşürür; ayrı bir cache tier bu yükü hafifletir, veritabanından çok daha hızlıdır ve bağımsız ölçeklenebilir. Read-through stratejisinde web sunucusu önce cache'e bakar: veri varsa doğrudan istemciye döner; yoksa veritabanını sorgular, sonucu cache'e yazar ve istemciye gönderir. Veri tipi, boyutu ve erişim desenine göre başka cache stratejileri de vardır. Cache sunucularıyla konuşmak kolaydır; Memcached gibi araçlar set/get tarzı basit API'ler sunar, örneğin bir anahtarı 3600 saniyelik süreyle saklamak ve sonra anahtarla geri okumak.",
+      "key_points": [
+        "Kazanımlar: daha iyi performans, DB yükünde azalma, cache tier'ı bağımsız ölçekleme",
+        "Read-through: cache'te var mı? → evet: dön; hayır: DB'den oku, cache'e yaz, dön",
+        "Memcached örneği: cache.set('myKey', 'hi there', 3600 * SECONDS) ve cache.get('myKey')",
+        "Başka stratejiler de var; seçim veri tipi, boyutu ve erişim desenine bağlı",
+        "CDN ve cache eklendikten sonra: statik dosyalar artık web sunucularından değil CDN'den gelir, veritabanı yükü cache sayesinde hafifler"
+      ],
+      "analogy": "Sık sorulan soruların cevabını masanın üstündeki not kağıdına yazmak: her seferinde arşive (DB) inmek yerine nota bakarsın; notta yoksa arşive iner, cevabı nota da yazarsın.",
+      "visual": "Web server, Cache ve DB yan yana. İstek geldiğinde cache kutusu yeşil yanarsa (hit) paket kısa yoldan geri döner ve 1 ms rozeti görünür. Kırmızı yanarsa (miss) paket DB'ye gider, dönüşte cache'e bir kopya bırakır. Üstte canlı 'hit ratio' sayacı ve DB yük barı; hit ratio arttıkça DB barı düşer."
+    },
+    {
+      "id": "cache-considerations",
+      "name": "Cache considerations: when to use, expiration, consistency — Cache kullanırken dikkat",
+      "explain": "Cache her derde deva değildir; birkaç kararı bilinçli vermen gerekir. Önce ne zaman: veri sık okunuyor ama seyrek değişiyorsa cache parlar. Cache uçucu bellekte yaşar; sunucu yeniden başladığında içindekiler buharlaşır, bu yüzden kaybı tolere edilemeyecek veri mutlaka kalıcı bir depoda da durmalıdır. İkincisi sona erme (expiration) politikası: hiç koymazsan veri bellekte sonsuza kadar kalır. Süreyi çok kısa tutarsan sistem aynı veriyi veritabanından tekrar tekrar çeker; çok uzun tutarsan kullanıcı güncelliğini yitirmiş (stale) veri görür. Üçüncüsü tutarlılık: veritabanı ve cache aynı işlem (transaction) içinde güncellenmediği için ikisi bir süre farklı değerler tutabilir; birden çok bölgeye yayıldığında bu senkronu korumak daha da zorlaşır (bölüm bu konuda Facebook'un Memcache ölçekleme makalesine atıf yapar). Son olarak tek cache sunucusu bir SPOF'tur; birden fazla cache sunucusunu farklı veri merkezlerine dağıtmak ve belleği ihtiyaçtan biraz fazla ayırmak (overprovision) önerilir.",
+      "key_points": [
+        "Ne zaman: okuma sık, yazma seyrek",
+        "Cache kalıcı depo değildir; restart = veri kaybı",
+        "TTL çok kısa → DB'ye sık yükleme; çok uzun → bayat veri",
+        "DB + cache aynı transaction'da güncellenmez → tutarsızlık riski; çok bölgede daha zor",
+        "SPOF'tan kaçın: birden fazla cache sunucusu, farklı veri merkezleri, belleği yüzde payla fazla ayır (overprovision)"
+      ],
+      "analogy": "Buzdolabındaki hazır yemek: sık yediğin ama tarifi nadiren değişen yemek için idealdir. Son kullanma tarihi çok kısaysa sürekli yeniden pişirirsin; çok uzunsa bozuk yemek yersin. Elektrik kesilirse (restart) dolaptakiler gider, tarif defteri (kalıcı DB) kalır.",
+      "visual": "Cache kutusundaki her öğenin üstünde geri sayan TTL halkası. TTL kaydırıcısı: kısaya çekince DB'ye giden ok yağmuru artar (DB yük barı kırmızı), uzuna çekince öğeler sararmaya (stale) başlar ve 'bayat okuma' sayacı artar. DB'de bir değer güncellenip cache güncellenmezse iki kutu arasında farklı değerler yanıp söner."
+    },
+    {
+      "id": "cache-eviction",
+      "name": "Cache eviction (LRU, LFU, FIFO) — Cache dolunca kim çıkar?",
+      "explain": "Cache dolduğunda yeni öğe eklemek mevcut öğelerden bazılarının çıkarılmasını gerektirir; buna cache eviction denir. En popüler politika LRU'dur (Least Recently Used): en uzun süredir dokunulmamış öğe çıkarılır. LFU (Least Frequently Used) en az sıklıkla kullanılanı, FIFO (First In First Out) ise en önce gireni çıkarır. Hangi politikanın seçileceği kullanım senaryosuna bağlıdır.",
+      "key_points": [
+        "Eviction yalnızca cache dolu iken yeni ekleme yapılırken tetiklenir",
+        "LRU: en uzun süre önce erişilen gider (en popüler)",
+        "LFU: en az sayıda erişilen gider",
+        "FIFO: en eski eklenen gider"
+      ],
+      "analogy": "Küçük bir kitap rafı: yeni kitap koymak için birini kaldırmalısın. LRU en uzun zamandır açmadığın kitabı, LFU en az okuduğun kitabı, FIFO rafa ilk koyduğun kitabı kaldırır.",
+      "visual": "4 slotlu raf. Kullanıcı A,B,C,D,A,E gibi erişim dizisini tek tek oynatır; her erişimde ilgili kutu öne zıplar ve erişim sayacı artar. E eklenirken seçilen politikaya göre bir kutu kırmızı olup raftan düşer. Politika toggle'ı (LRU/LFU/FIFO) değişince aynı dizide farklı kutunun düştüğü görülür."
+    },
+    {
+      "id": "cdn",
+      "name": "CDN (Content Delivery Network) — İçerik dağıtım ağı",
+      "explain": "CDN, coğrafi olarak dağılmış sunuculardan oluşan ve statik içerik (görsel, video, CSS, JavaScript dosyaları) sunmak için kullanılan bir ağdır. Kullanıcı siteyi ziyaret ettiğinde ona en yakın CDN sunucusu statik içeriği teslim eder; kullanıcı CDN sunucusundan ne kadar uzaksa site o kadar yavaş yüklenir. İş akışı şöyle: kullanıcı, alan adı CDN sağlayıcısına ait bir URL ile görseli ister; CDN'de yoksa CDN dosyayı origin'den (bir web sunucusu ya da Amazon S3 gibi çevrimiçi depolama) çeker; origin dosyayı, ne kadar süre cache'leneceğini belirten opsiyonel TTL header'ı ile döner; CDN dosyayı saklar ve kullanıcıya verir; TTL dolana kadar gelen sonraki istekler doğrudan CDN'den karşılanır. Request path, query string, cookie ve header'lara göre HTML sayfalarını cache'leyen dynamic content caching ise yeni bir kavramdır ve kitap kapsamı dışındadır.",
+      "key_points": [
+        "Statik varlıklar web sunucusundan değil CDN'den servis edilir",
+        "Yakınlık = hız (örnek şekilde istemci→CDN 40ms, istemci→origin 120ms)",
+        "Miss olursa CDN origin'den çeker; TTL boyunca saklar",
+        "Örnek CDN URL kalıpları: mysite.cloudfront.net/logo.jpg, mysite.akamai.com/image-manager/img/logo.jpg",
+        "Dynamic content caching kapsam dışı; burada odak statik içerik",
+        "Mesafe hızdır: CDN sunucuları örneğin San Francisco'daysa Los Angeles'taki kullanıcı içeriği Avrupa'dakinden daha hızlı alır"
+      ],
+      "analogy": "Merkez fırın (origin) şehrin bir ucunda; mahalle büfeleri (CDN edge) ekmeği sabah fırından alıp gün boyu (TTL) satar. Sen yürüme mesafesindeki büfeden alırsın, fırına kadar gitmezsin.",
+      "visual": "Dünya haritası (veya 3D küre) üzerinde dağılmış CDN noktaları ve tek bir origin. Kullanıcı A image.png ister → en yakın edge gri (yok) → kesik çizgiyle origin'den çekilir, edge üzerinde TTL halkası başlar → A'ya döner. Kullanıcı B aynı görseli ister → edge yeşil, origin'e gidilmez. Gecikme etiketleri: edge yolu 40ms, origin yolu 120ms."
+    },
+    {
+      "id": "cdn-considerations",
+      "name": "CDN considerations: cost, expiry, fallback, invalidation — CDN kullanırken dikkat",
+      "explain": "Maliyet: CDN'ler üçüncü parti sağlayıcılarca işletilir ve CDN'e giren/çıkan veri transferi için ücret ödersin; nadiren kullanılan dosyaları CDN'de tutmak anlamlı fayda sağlamaz, bunları CDN'den çıkarmayı düşün. Cache expiry: zamana duyarlı içerikte süre ne çok uzun (içerik bayatlar) ne çok kısa (origin'den sürekli yeniden yükleme) olmalıdır. CDN fallback: CDN geçici olarak çökerse istemciler sorunu fark edip kaynağı doğrudan origin'den isteyebilmelidir. Invalidation: bir dosyayı süresi dolmadan CDN'den kaldırmak için ya CDN sağlayıcısının API'siyle nesneyi geçersiz kılarsın ya da object versioning ile URL'ye sürüm parametresi eklersin, örneğin image.png?v=2.",
+      "key_points": [
+        "Maliyet: transfer başına ücret; az kullanılan varlıkları CDN dışına al",
+        "Expiry: çok uzun = bayat, çok kısa = origin'e sürekli yük",
+        "Fallback: CDN kesintisinde istemci origin'e dönebilmeli",
+        "Invalidation: vendor API veya versiyonlama (image.png?v=2)"
+      ],
+      "analogy": "Mahalle büfesine raf kirası ödersin: kimsenin almadığı ürünü rafta tutmak para kaybıdır. Büfe kapalıysa fırına kendin gidersin. Ürünün tarifi değiştiyse ya büfeye 'eskiyi kaldır' dersin ya da yeni ambalajla (v=2) yeni ürün olarak gönderirsin.",
+      "visual": "CDN edge kutusunda dosya ikonları ve her birinin üstünde 'istek/gün' ve 'maliyet' rozetleri; az istenen dosya sürüklenip origin'e geri taşınınca maliyet sayacı düşer. 'CDN çöktü' butonu: edge söner, istemci oku kırmızı yanar, ardından istemci origin'e alternatif ok çizer. Versiyonlama demosu: logo.png?v=1 cache'te dururken v=2 isteği miss olur ve yeni görsel çekilir."
+    },
+    {
+      "id": "stateful-vs-stateless",
+      "name": "Stateful vs Stateless web tier — Durumlu ve durumsuz web katmanı",
+      "explain": "Stateful sunucu bir istemcinin verisini (state, örneğin oturum bilgisi) bir istekten diğerine hatırlar; stateless sunucu ise hiçbir durum bilgisi tutmaz. Stateful mimaride A kullanıcısının oturumu ve profil resmi Sunucu 1'de duruyorsa A'nın tüm istekleri oraya gitmek zorundadır; Sunucu 2'ye giden istek kimlik doğrulamada başarısız olur. Bunu load balancer'ların çoğunda bulunan sticky session ile sağlayabilirsin ama bu ek yük getirir, sunucu eklemek/çıkarmak zorlaşır ve sunucu arızalarını yönetmek güçleşir. Stateless mimaride state web sunucularından çıkarılıp paylaşılan bir veri deposunda (ilişkisel DB, Memcached/Redis, NoSQL vb.) tutulur; herhangi bir istek herhangi bir sunucuya gidebilir ve sunucu state'i bu depodan okur. Kitaptaki tasarımda ölçeklemesi kolay olduğu için NoSQL seçilir; sonuç daha basit, daha dayanıklı ve ölçeklenebilir bir sistemdir.",
+      "key_points": [
+        "Stateful: aynı istemci hep aynı sunucuya; sticky session gerekir",
+        "Sticky session eksileri: ek yük, sunucu ekleme/çıkarma zor, arızalar zor",
+        "Stateless: state paylaşılan depoda; her sunucu her isteği karşılar",
+        "Paylaşılan depo seçenekleri: RDBMS, Memcached/Redis, NoSQL (tasarımda NoSQL)",
+        "Stateless web tier yatay ölçeklemenin ve autoscaling'in ön şartıdır"
+      ],
+      "analogy": "Stateful: sadece kendi hesabını bilen tek bir banka şubesine gitmek zorunda olmak. Stateless: hesap bilgisi merkezi sistemde olduğu için herhangi bir şubeye girip işlem yapabilmek.",
+      "visual": "Üç kullanıcı ve üç sunucu. Stateful modda her kullanıcıdan kendi sunucusuna renkli kalın ip (sticky) bağlı, sunucu kutularında 'Session A', 'Profile A' etiketleri. Sunucu 1 düşünce A'nın paketi Sunucu 2'ye gider ve '401 oturum yok' kırmızı balonu patlar. Toggle 'Stateless' yapılınca etiketler sunuculardan uçup alttaki 'Shared Storage' silindirine yerleşir; artık paketler rastgele sunuculara gider ve her biri aşağıdan 'fetch state' çeker."
+    },
+    {
+      "id": "autoscaling",
+      "name": "Autoscaling — Otomatik ölçekleme",
+      "explain": "Autoscaling, trafik yüküne göre web sunucularını otomatik olarak eklemek veya çıkarmaktır. State web sunucularından dışarı taşındıktan sonra bu kolayca yapılabilir, çünkü hiçbir sunucu özel bir kullanıcının verisini taşımaz ve herhangi biri kapatılabilir ya da yenisi eklenebilir. Stateful bir katmanda ise sunucu kapatmak o sunucuya bağlı oturumları kaybettirir.",
+      "key_points": [
+        "Tanım: yüke göre otomatik sunucu ekleme/çıkarma",
+        "Ön şart: stateless web tier",
+        "Load balancer yeni sunuculara otomatik trafik gönderir"
+      ],
+      "analogy": "Akşam yoğunluğunda kasaya ek kasiyer çağıran, sakin saatlerde onları eve gönderen market; müşteri hangi kasaya giderse gitsin hesabı aynı sistemden görülür.",
+      "visual": "Trafik grafiği dalgalanır; web sunucusu sayısı grafiği takip ederek otomatik artar/azalır (sunucular belirip söner). Stateful modda autoscaling butonu kilitli ve 'önce state'i dışarı taşı' ipucu gösterir."
+    },
+    {
+      "id": "multi-datacenter",
+      "name": "Multiple data centers & geoDNS — Çoklu veri merkezi",
+      "explain": "Uygulama uluslararası büyüdükçe erişilebilirliği ve uzak bölgelerdeki kullanıcı deneyimini iyileştirmek için birden fazla veri merkezi şart olur. Normal işleyişte kullanıcılar geoDNS (geo-routing) ile en yakın veri merkezine yönlendirilir; geoDNS, alan adını kullanıcının konumuna göre farklı IP'lere çözen bir DNS hizmetidir. Örnekte trafik US-East'e x%, US-West'e (100 – x)% bölünür. Büyük bir veri merkezi kesintisinde tüm trafik sağlıklı veri merkezine yönlendirilir; örneğin US-West çökerse trafiğin %100'ü US-East'e gider. Bunu başarmak için üç teknik zorluk çözülmelidir: trafiği doğru merkeze yönlendirecek araçlar (geoDNS), veri senkronizasyonu (farklı bölgeler farklı yerel DB/cache kullanabilir; failover'da veri olmayan merkeze düşmemek için veriyi merkezler arası replike etmek, örneğin asenkron çoklu veri merkezi replikasyonu) ve farklı konumlarda test ile tüm merkezleri tutarlı tutan otomatik deployment araçları.",
+      "key_points": [
+        "geoDNS: konuma göre DNS çözümü → en yakın veri merkezi",
+        "Normalde x% / (100 – x)% bölüşüm; kesintide %100 sağlıklı merkeze",
+        "Zorluk 1: traffic redirection",
+        "Zorluk 2: data synchronization (merkezler arası replikasyon, genelde asenkron)",
+        "Zorluk 3: test & deployment (farklı lokasyonlarda test, otomatik deploy)",
+        "Veri senkronizasyonu için bölüm, Netflix'in veri merkezleri arası asenkron replikasyon deneyimine atıf yapar"
+      ],
+      "analogy": "İki şubeli bir kargo şirketi: doğudaki müşteri doğu şubesine, batıdaki batı şubesine gider. Batı şubesi sel nedeniyle kapanırsa tüm kargolar doğuya yönlenir; ama doğu şubesinin batının kayıtlarına sahip olması gerekir, yoksa paketin kime ait olduğunu bilemez.",
+      "visual": "3D küre üzerinde iki veri merkezi (US-East, US-West) ve kullanıcı noktaları. Kullanıcı noktalarından en yakın merkeze ışık hüzmeleri. x kaydırıcısı bölüşümü değiştirir. 'US-West'i çökert' butonu: merkez griye döner, hüzmeler kıvrılarak US-East'e yönelir ve '%100' rozeti çıkar. Merkezler arasında replikasyon kablosu yoksa bazı kullanıcılarda 'veri bulunamadı' uyarısı belirir."
+    },
+    {
+      "id": "message-queue",
+      "name": "Message queue — Mesaj kuyruğu",
+      "explain": "Message queue, bellekte tutulan, dayanıklı (durable) ve asenkron iletişimi destekleyen bir bileşendir; bir tampon görevi görür ve asenkron istekleri dağıtır. Producer/publisher denen servisler mesaj üretip kuyruğa yayınlar; consumer/subscriber denen servisler kuyruğa bağlanıp mesajların tarif ettiği işleri yapar. Bu ayrıştırma (decoupling) sayesinde consumer müsait değilken producer mesaj bırakmaya devam edebilir, producer yokken de consumer kuyruktan okuyabilir. Örnek: fotoğraf kırpma, keskinleştirme, bulanıklaştırma gibi uzun süren işlerde web sunucuları işleri kuyruğa yayınlar, fotoğraf işleme worker'ları onları asenkron olarak alır. Producer ve consumer bağımsız ölçeklenir: kuyruk büyüyünce worker eklenir, kuyruk çoğu zaman boşsa worker sayısı azaltılır.",
+      "key_points": [
+        "Producer → queue → consumer; asenkron, tampon",
+        "Decoupling: taraflardan biri yokken diğeri çalışmaya devam eder",
+        "Gevşek bağlı (loosely coupled) ve arızaya dayanıklı sistem",
+        "Kuyruk uzunluğu worker sayısını ölçeklemek için sinyaldir"
+      ],
+      "analogy": "Restoranda sipariş fişi askısı: garsonlar (producer) fişleri askıya takar ve masaya döner, aşçılar (consumer) sırayla fişleri alır. Fiş birikirse yeni aşçı çağrılır; mutfak sakinse aşçılar azaltılır.",
+      "visual": "Solda 'Web servers (Producer)', ortada zarf ikonlarıyla dolan kayan kuyruk, sağda 'Photo processing workers (Consumer)'. Fotoğraf yükleme butonuna hızlı basılınca zarflar birikir, kuyruk kırmızılaşır; worker ekleme butonu ile kuyruk boşalır. Worker'ları tamamen kapatınca producer yine zarf bırakabilir (decoupling); producer'ı kapatınca worker'lar kalan zarfları işlemeye devam eder."
+    },
+    {
+      "id": "logging-metrics-automation",
+      "name": "Logging, metrics, automation — Log, metrik ve otomasyon",
+      "explain": "Üç-beş sunuculuk bir sitede log, metrik ve otomasyon 'olsa iyi olur' kategorisindedir; şirket büyüdüğünde ise bunlarsız sistemi yönetmek imkânsızlaşır. Loglama: hata kayıtlarını takip etmek sorunları erkenden görmeni sağlar; kayıtlara tek tek sunucu üzerinde bakabilir ya da hepsini aranabilir tek bir merkezi servise akıtabilirsin. Metrikler: hem sistemin sağlığını hem de işin gidişatını gösterir. Makine düzeyinde CPU, bellek, disk I/O; katman düzeyinde veritabanı ya da cache katmanının toplam performansı; iş düzeyinde günlük aktif kullanıcı, kullanıcıyı elde tutma (retention) ve gelir. Otomasyon: sistem karmaşıklaştıkça insan eliyle yapılan işler darboğaz olur. Her kod gönderiminin otomatik testlerle doğrulandığı sürekli entegrasyon (CI) hataları erken yakalar; derleme, test ve dağıtım adımlarını otomatikleştirmek ekibin verimini belirgin biçimde artırır.",
+      "key_points": [
+        "Küçükken 'güzel olur', büyükken 'şart'",
+        "Log: sunucu bazında veya merkezi toplama",
+        "Metrik türleri: host-level, aggregated-level, key business metrics",
+        "Otomasyon: CI + build/test/deploy otomasyonu"
+      ],
+      "analogy": "Uçağın kokpiti: küçük bir drone'u gözle uçurabilirsin ama yolcu uçağında göstergeler (metrikler), kara kutu (loglar) ve otopilot (otomasyon) olmadan uçulmaz.",
+      "visual": "Mimarinin altında 'Tools' paneli: Logging, Metrics, Monitoring, Automation kutucukları. Metrics açılınca üç sekmeli mini dashboard: host (CPU/RAM/disk I/O çubukları), aggregated (DB tier, cache tier gecikme grafikleri), business (DAU, retention, revenue). Log açık değilken arızalar sessizce gerçekleşir; açılınca arıza anında kırmızı alarm toast'u çıkar."
+    },
+    {
+      "id": "db-vertical-scaling",
+      "name": "Database vertical scaling — Veritabanını dikey büyütmek",
+      "explain": "Veri her gün büyüdükçe veritabanı aşırı yüklenir ve veri katmanını ölçeklemek gerekir; iki yaklaşım vardır: dikey ve yatay. Dikey ölçeklemede mevcut makineye daha fazla CPU, RAM, disk eklenir. Çok güçlü veritabanı sunucuları mevcuttur: Amazon RDS ile 24 TB RAM'li bir sunucu alınabilir. Örneğin stackoverflow.com 2013'te ayda 10 milyonun üzerinde tekil ziyaretçiye sahipken yalnızca 1 master veritabanı kullanıyordu. Ancak dezavantajlar ciddidir: donanım sınırı vardır ve büyük kullanıcı tabanı için tek sunucu yetmez, tek arıza noktası riski büyür ve güçlü sunucular çok pahalı olduğu için toplam maliyet yüksektir.",
+      "key_points": [
+        "24 TB RAM'li sunucular mümkün (Amazon RDS)",
+        "Stack Overflow 2013: 10M+ aylık tekil ziyaretçi, 1 master DB",
+        "Eksiler: donanım limiti, artan SPOF riski, yüksek maliyet"
+      ],
+      "analogy": "Tek bir dev kamyon almak: çok yük taşır, ama arızalanınca tüm teslimatlar durur, fiyatı da birkaç küçük kamyondan çok daha yüksektir.",
+      "visual": "Tek DB silindiri RAM kaydırıcısıyla şişer; üst köşede fiyat etiketi üstel artar; '24 TB' işaretinde tavan çizgisi. Silindire yıldırım düşerse tüm veri akışı durur."
+    },
+    {
+      "id": "sharding",
+      "name": "Horizontal scaling: Sharding — Veritabanını parçalara bölmek",
+      "explain": "Yatay veritabanı ölçeklemesi, yani sharding, daha fazla sunucu eklemektir. Sharding büyük bir veritabanını shard denen daha küçük ve yönetilmesi kolay parçalara böler. Her shard aynı şemayı paylaşır ama içindeki veri o shard'a özgüdür. Örnekte kullanıcı verisi user_id'ye göre dağıtılır ve hangi shard'a gidileceğini bir hash fonksiyonu belirler: user_id % 4. Sonuç 0 ise shard 0, 1 ise shard 1 kullanılır ve diğerleri de aynı mantıkla; böylece shard 0'da 0, 4, 8, 12..., shard 1'de 1, 5, 9, 13..., shard 2'de 2, 6, 10, 14..., shard 3'te 3, 7, 11, 15... gibi kullanıcılar bulunur. Son tasarımda ayrıca ilişkisel olmayan bazı işlevler veritabanı yükünü azaltmak için bir NoSQL deposuna taşınır.",
+      "key_points": [
+        "Aynı şema, farklı veri",
+        "Yönlendirme: hash fonksiyonu (örnek: user_id % 4)",
+        "Okuma/yazma doğru shard'a gider",
+        "İlişkisel olmayan işlevleri NoSQL'e taşımak DB yükünü ayrıca hafifletir",
+        "Harika ama mükemmel değil: resharding, hotspot, join zorlukları getirir"
+      ],
+      "analogy": "Dev bir telefon rehberini dört cilde bölmek; her cilt aynı sütun yapısına sahip ama farklı kişileri içerir. Hangi cilde bakacağını kural (numaranın 4'e bölümünden kalan) söyler.",
+      "visual": "Ortada 'user_id % 4' etiketli eşkenar dörtgen; altında 0-3 numaralı dört silindir. Kullanıcı id'li toplar (0..15) düşer, dörtgene çarpar ve kalanına göre doğru silindire yuvarlanır; her silindirin içinde mini 'Users' tablosu dolar. Fare ile bir topun üstüne gelince 'id % 4 = k' hesabı gösterilir."
+    },
+    {
+      "id": "sharding-key",
+      "name": "Sharding key (partition key) — Parçalama anahtarı",
+      "explain": "Sharding stratejisinde en önemli karar sharding key seçimidir. Sharding key (partition key) verinin nasıl dağıtılacağını belirleyen bir veya birden fazla sütundan oluşur; örnekte user_id'dir. Doğru anahtar, sorguları doğru veritabanına yönlendirerek veriyi verimli okumayı ve değiştirmeyi sağlar. Seçimdeki en kritik ölçütlerden biri, veriyi shard'lara eşit dağıtabilen bir anahtar seçmektir.",
+      "key_points": [
+        "Bir veya birden fazla sütun olabilir",
+        "Sorguları doğru shard'a yönlendirir",
+        "Kriter: verinin eşit dağılması (kötü anahtar → dengesiz shard'lar)"
+      ],
+      "analogy": "Öğrencileri sınıflara dağıtırken soyadının ilk harfini seçmek: bazı harfler çok yaygınsa bir sınıf taşar. İyi anahtar herkesi dengeli dağıtır.",
+      "visual": "Anahtar seçici dropdown: 'user_id', 'ülke', 'kayıt yılı'. Seçime göre dört shard'ın doluluk çubukları animasyonla dolar; user_id dengeli, 'ülke' gibi bir anahtar bir shard'ı taşırır (kırmızı)."
+    },
+    {
+      "id": "resharding",
+      "name": "Resharding data — Yeniden parçalama",
+      "explain": "Resharding iki durumda gerekir: hızlı büyüme nedeniyle tek bir shard daha fazla veri tutamaz hale gelir ya da dengesiz dağılım yüzünden bazı shard'lar diğerlerinden önce tükenir (shard exhaustion). Shard tükenince sharding fonksiyonunu güncellemek ve veriyi taşımak gerekir. Bu sorunu çözmek için yaygın kullanılan teknik consistent hashing'dir ve Chapter 5'te ayrıntılı işlenir.",
+      "key_points": [
+        "Tetikleyiciler: tek shard dolması veya dengesiz dağılımla erken tükenme",
+        "Sonuç: fonksiyonu değiştir + veriyi taşı",
+        "Basit modulo ile shard sayısını değiştirmek anahtarların büyük kısmını yer değiştirtir (bkz. hesaplayıcı)",
+        "Çözüm ipucu: consistent hashing (Chapter 5)"
+      ],
+      "analogy": "Dört raflı bir arşivi beş rafa çıkarmak: numaralandırma kuralını değiştirirsen dosyaların çoğunu yeniden yerleştirmen gerekir.",
+      "visual": "Shard sayısı 4'ten 5'e çıkarılınca her topun yeni kalanı hesaplanır; yeri değişen toplar turuncu parlayıp yeni silindire uçar, değişmeyenler yerinde kalır. Altta 'taşınan anahtar: 12/16' sayacı. Sonda 'Chapter 5: Consistent Hashing ile bunu nasıl azaltırız?' kilitli kapı ikonu."
+    },
+    {
+      "id": "celebrity-hotspot",
+      "name": "Celebrity problem (hotspot key) — Ünlü problemi",
+      "explain": "Belirli bir shard'a aşırı erişim o sunucuyu aşırı yükleyebilir; buna celebrity ya da hotspot key problemi denir. Birkaç çok popüler ünlünün verisi aynı shard'a düşerse, sosyal bir uygulamada o shard okuma istekleri altında ezilir. Çözüm olarak her ünlüye ayrı bir shard ayırmak gerekebilir; hatta her shard'ın kendi içinde daha da bölünmesi gerekebilir.",
+      "key_points": [
+        "Belirti: tek shard'da orantısız okuma yükü",
+        "Özellikle sosyal uygulamalarda görülür",
+        "Çözüm: ünlü başına ayrı shard, gerekirse daha fazla bölme"
+      ],
+      "analogy": "Konser bileti satışında tüm ünlü sanatçıların gişesi aynı vezneye verilirse o vezne kilitlenir; her yıldıza ayrı gişe açmak gerekir.",
+      "visual": "Dört shard; üç parlayan yıldız ikonlu kullanıcı aynı shard'a düşer. Okuma paketleri yağmuru o shard'a akar, sıcaklık göstergesi kırmızıya çıkar ve duman efekti oluşur. Oyuncu yıldızları sürükleyip yeni boş shard'lara taşıyınca yük dengelenir."
+    },
+    {
+      "id": "join-denormalization",
+      "name": "Join & de-normalization — Shard'lar arası join sorunu",
+      "explain": "Veritabanı birden fazla sunucuya shard'landıktan sonra shard'lar arasında join yapmak zorlaşır. Yaygın çözüm veritabanını de-normalize etmektir: veriyi, sorguların tek bir tabloda yapılabileceği şekilde birleştirip (gerektiğinde tekrar ederek) saklamak. Böylece farklı sunuculardaki tabloları birleştirmeye gerek kalmaz.",
+      "key_points": [
+        "Sharding sonrası cross-shard join zor",
+        "Çözüm: de-normalization → sorgu tek tabloda",
+        "Bedel: veri tekrarı (genel bilgi)"
+      ],
+      "analogy": "Müşteri adı bir defterde, siparişler başka şehirdeki defterde ise her sipariş için şehirler arası telefon açarsın; sipariş defterine müşteri adını da yazmak işi tek deftere indirir.",
+      "visual": "İki farklı shard'da 'Users' ve 'Orders' tabloları; join oku shard'lar arası uzun ve yavaş bir yolculuk yapar (kum saati). 'De-normalize' butonuna basınca kullanıcı adı sütunu Orders tablosuna kopyalanır ve sorgu tek tabloda anında döner."
+    },
+    {
+      "id": "scaling-checklist",
+      "name": "Millions of users and beyond — Milyonlar ve ötesi: ölçekleme özeti",
+      "explain": "Ölçekleme iteratif bir süreçtir; bu level'da öğrendiklerini tekrar tekrar uygulamak seni çok ileri götürür. Milyonların ötesine geçmek için ince ayarlar ve yeni stratejiler gerekir; örneğin sistemi optimize etmek ve daha küçük servislere ayırmak. Özet kontrol listesi: web tier'ı stateless tut, her katmanda redundancy kur, veriyi mümkün olduğunca cache'le, birden fazla veri merkezini destekle, statik varlıkları CDN'de barındır, data tier'ı sharding ile ölçekle, katmanları bağımsız servislere böl, sistemi izle ve otomasyon araçları kullan.",
+      "key_points": [
+        "Web katmanında state tutma (stateless)",
+        "Her katmana yedek koy (redundancy)",
+        "Okunan veriyi cömertçe cache'le",
+        "Birden fazla veri merkezine yayıl",
+        "Statik dosyaları CDN'den sun",
+        "Veri katmanını sharding ile böl",
+        "Katmanları ayrı servislere ayır",
+        "İzle, ölç ve otomatikleştir"
+      ],
+      "analogy": "Bir köyü metropole dönüştürmek: önce tek yol, sonra ikinci yol, sonra trafik ışıkları, metro, uydu kentler... Her adım bir öncekinin üzerine kurulur ve iş hiç bitmez.",
+      "visual": "Level sonu 'mimari evrim' zaman çizelgesi: 8 rozet sırayla yanar, her rozet tıklanınca ilgili bileşen mimari diyagramda parlar. Tüm rozetler yanınca tam mimari (DNS, CDN, LB, web tier, cache, DB shard'ları, NoSQL, MQ+workers, tools, iki DC) 3D sahnede döner."
+    }
+  ],
+  "flows": [
+    {
+      "name": "Tek sunucuda istek akışı",
+      "steps": [
+        "Kullanıcı (tarayıcı/mobil) api.mysite.com alan adını DNS'e sorar",
+        "DNS (üçüncü parti hizmet) IP adresini döner: 15.125.23.214",
+        "İstemci bu IP'ye doğrudan HTTP isteği gönderir",
+        "Web sunucusu render için HTML sayfası veya JSON yanıt döner"
+      ]
+    },
+    {
+      "name": "Load balancer + replikasyon sonrası istek akışı",
+      "steps": [
+        "Kullanıcı DNS'ten load balancer'ın public IP'sini alır",
+        "Kullanıcı bu IP ile load balancer'a bağlanır",
+        "Load balancer HTTP isteğini private IP üzerinden Server 1 veya Server 2'ye yönlendirir",
+        "Web sunucusu kullanıcı verisini slave DB'den okur",
+        "Veriyi değiştiren (write/update/delete) işlemleri master DB'ye gönderir",
+        "Master DB değişiklikleri slave DB'lere replike eder"
+      ]
+    },
+    {
+      "name": "Read-through cache okuma yolu",
+      "steps": [
+        "Web sunucusu isteği alır ve önce cache'e bakar",
+        "Cache hit: veri cache'ten okunur ve istemciye döner",
+        "Cache miss: web sunucusu veritabanını sorgular",
+        "Gelen yanıt cache'e yazılır (expiration süresiyle)",
+        "Yanıt istemciye gönderilir"
+      ]
+    },
+    {
+      "name": "CDN iş akışı",
+      "steps": [
+        "User A, alan adı CDN sağlayıcısına ait URL ile image.png'yi ister",
+        "CDN sunucusunda dosya yoksa CDN dosyayı origin'den (web sunucusu veya S3 gibi depolama) ister",
+        "Origin image.png'yi, cache süresini belirten opsiyonel TTL header'ıyla CDN'e döner",
+        "CDN görseli cache'ler ve User A'ya döner; görsel TTL dolana kadar CDN'de kalır",
+        "User B aynı görseli ister",
+        "TTL dolmadıysa görsel doğrudan CDN cache'inden döner"
+      ]
+    },
+    {
+      "name": "Veritabanı arızası (failover) akışı",
+      "steps": [
+        "Slave DB düşer → birden çok slave varsa okumalar diğer sağlıklı slave'lere, tek slave varsa geçici olarak master'a yönlenir",
+        "Arızalı slave'in yerine yeni bir slave DB konur",
+        "Master DB düşerse bir slave yeni master'a terfi ettirilir",
+        "Tüm DB işlemleri geçici olarak yeni master'da yürür",
+        "Replikasyon için hemen yeni bir slave eklenir",
+        "Terfi eden slave'de eksik veri varsa data recovery script'leri çalıştırılır"
+      ]
+    },
+    {
+      "name": "Stateless web tier istek akışı",
+      "steps": [
+        "Kullanıcının HTTP isteği load balancer üzerinden herhangi bir web sunucusuna gider",
+        "Web sunucusu oturum/state verisini paylaşılan veri deposundan (tasarımda NoSQL) okur",
+        "İşlemi yapar ve yanıt döner; sunucuda hiçbir kullanıcıya özel state kalmaz",
+        "Autoscaling, trafik yüküne göre sunucu ekler veya çıkarır"
+      ]
+    },
+    {
+      "name": "Çoklu veri merkezi: normal ve arıza durumu",
+      "steps": [
+        "geoDNS kullanıcının konumuna göre alan adını en yakın veri merkezinin IP'sine çözer",
+        "Normalde trafik US-East'e x%, US-West'e (100 – x)% bölünür",
+        "Her veri merkezi kendi web sunucuları, veritabanları ve cache'leriyle isteği karşılar; veri merkezler arası replike edilir",
+        "Bir veri merkezi (ör. US-West) çökerse trafiğin %100'ü sağlıklı merkeze (US-East) yönlendirilir"
+      ]
+    },
+    {
+      "name": "Message queue ile asenkron fotoğraf işleme",
+      "steps": [
+        "Web sunucusu (producer) fotoğraf işleme işini mesaj olarak kuyruğa yayınlar",
+        "Mesaj kuyrukta tamponlanır; producer kullanıcıya beklemeden dönebilir",
+        "Fotoğraf işleme worker'ları (consumer) kuyruktan işleri alır",
+        "Worker kırpma/keskinleştirme/bulanıklaştırma işini asenkron yapar",
+        "Kuyruk büyürse worker eklenir; çoğu zaman boşsa worker azaltılır"
+      ]
+    },
+    {
+      "name": "Sharded veritabanında okuma/yazma",
+      "steps": [
+        "Uygulama sorgunun sharding key'ini (user_id) belirler",
+        "Hash fonksiyonu uygulanır: user_id % 4",
+        "Sonuç k ise sorgu shard k'ya yönlendirilir",
+        "Shard k veriyi okur/yazar ve döner"
+      ]
+    },
+    {
+      "name": "Mimari evrimi (level'ın büyük resmi)",
+      "steps": [
+        "Tek sunucu (web + DB + cache)",
+        "Web tier ve data tier'ı ayır",
+        "Load balancer + birden fazla web sunucusu",
+        "Master/slave veritabanı replikasyonu",
+        "Cache tier ekle",
+        "Statik içeriği CDN'e taşı",
+        "State'i paylaşılan depoya taşı (stateless web tier) ve autoscaling",
+        "Birden fazla veri merkezi + geoDNS",
+        "Message queue ile bileşenleri ayrıştır",
+        "Logging, metrics, monitoring, automation araçları",
+        "Veritabanını sharding ile ölçekle, ilişkisel olmayan işlevleri NoSQL'e taşı",
+        "Daha da büyümek için sistemi daha küçük servislere böl"
+      ]
+    }
+  ],
+  "numbers": [
+    {
+      "label": "Örnek DNS yanıtı (IP)",
+      "value": "15.125.23.214",
+      "note": "DNS'in alan adını IP'ye çevirdiğini somutlaştırır."
+    },
+    {
+      "label": "Örnek API uç noktası",
+      "value": "GET /users/12",
+      "note": "id=12 kullanıcı nesnesini JSON olarak döner; mobil trafiğin tipik biçimi."
+    },
+    {
+      "label": "Load balancer public IP ve sunucu private IP'leri (şekildeki örnek)",
+      "value": "Public 88.88.88.1; private 10.0.0.1 ve 10.0.0.2",
+      "note": "Dışarıya sadece LB açık; sunucular private ağda."
+    },
+    {
+      "label": "İlişkisel veritabanlarının yaşı",
+      "value": "40 yıldan fazla",
+      "note": "Çoğu durumda varsayılan seçim olmalarının gerekçesi."
+    },
+    {
+      "label": "NoSQL kategori sayısı",
+      "value": "4 (key-value, graph, column, document)",
+      "note": "NoSQL ailesini sınıflandırmak için."
+    },
+    {
+      "label": "Memcached örnek TTL",
+      "value": "cache.set('myKey', 'hi there', 3600 * SECONDS) → 3600 saniye = 1 saat",
+      "note": "Cache API'sinin set/get kadar basit olduğunu ve TTL'in anahtar bazında verildiğini gösterir."
+    },
+    {
+      "label": "CDN etkisi (Şekil 1-9 örneği)",
+      "value": "İstemci→CDN 40 ms, istemci→origin 120 ms",
+      "note": "Yakın edge sunucusunun yükleme süresini nasıl kısalttığını gösterir."
+    },
+    {
+      "label": "CDN object versioning örneği",
+      "value": "image.png?v=2",
+      "note": "TTL dolmadan yeni sürümü yayınlamanın yolu."
+    },
+    {
+      "label": "geoDNS trafik bölüşümü",
+      "value": "US-East x%, US-West (100 – x)%; kesintide sağlıklı merkeze %100",
+      "note": "Çoklu DC'nin normal ve arıza modları."
+    },
+    {
+      "label": "Metrik türü sayısı",
+      "value": "3 (host-level, aggregated-level, key business)",
+      "note": "Neyi izlemen gerektiğinin çerçevesi."
+    },
+    {
+      "label": "Amazon RDS'te alınabilen en büyük RAM (kitaptaki örnek)",
+      "value": "24 TB RAM",
+      "note": "Dikey ölçeklemenin ne kadar ileri gidebildiğini gösterir."
+    },
+    {
+      "label": "Stack Overflow 2013",
+      "value": "10 milyondan fazla aylık tekil ziyaretçi, sadece 1 master DB",
+      "note": "Dikey ölçeklemenin uzun süre yetebileceğine örnek."
+    },
+    {
+      "label": "Sharding hash fonksiyonu",
+      "value": "user_id % 4 → 4 shard",
+      "note": "Shard 0: 0,4,8,12…; Shard 1: 1,5,9,13…; Shard 2: 2,6,10,14…; Shard 3: 3,7,11,15…"
+    },
+    {
+      "label": "Modulo resharding etkisi (hesaplanmış demo, kitapta yok)",
+      "value": "user_id 0..15 için %4 → %5 geçişinde 16 anahtardan 12'si shard değiştirir (yalnızca 0,1,2,3 yerinde kalır)",
+      "note": "Resharding'in neden pahalı olduğunu ve Chapter 5'teki consistent hashing ihtiyacını hissettirir."
+    },
+    {
+      "label": "Ölçekleme kontrol listesi",
+      "value": "8 madde",
+      "note": "Level sonu özet; mülakatta wrap-up için hazır çerçeve."
+    }
+  ],
+  "tradeoffs": [
+    {
+      "topic": "Veritabanı tipi: SQL mi NoSQL mi?",
+      "options": [
+        {
+          "name": "Relational (SQL)",
+          "pros": [
+            "40+ yıllık olgunluk, kanıtlanmış",
+            "Tablolar arası join",
+            "Çoğu geliştirici için en iyi varsayılan"
+          ],
+          "cons": [
+            "Bazı özel ihtiyaçlarda (süper düşük gecikme, devasa veri, yapılandırılmamış veri) uygun olmayabilir"
+          ]
+        },
+        {
+          "name": "Non-relational (NoSQL)",
+          "pros": [
+            "Süper düşük gecikme",
+            "Yapılandırılmamış/ilişkisel olmayan veriye uygun",
+            "Sadece serileştirme gereken durumlar",
+            "Devasa veri hacmi"
+          ],
+          "cons": [
+            "Join genelde desteklenmez"
+          ]
+        }
+      ],
+      "verdict": "Varsayılan olarak SQL ile başla; listelenen özel ihtiyaçlardan biri varsa NoSQL'i değerlendir."
+    },
+    {
+      "topic": "Ölçekleme yönü: dikey mi yatay mı?",
+      "options": [
+        {
+          "name": "Vertical scaling (scale up)",
+          "pros": [
+            "Basitlik",
+            "Düşük trafikte harika"
+          ],
+          "cons": [
+            "Donanım tavanı",
+            "Failover/redundancy yok",
+            "Güçlü sunucular çok pahalı",
+            "SPOF riski"
+          ]
+        },
+        {
+          "name": "Horizontal scaling (scale out / sharding)",
+          "pros": [
+            "Pratikte sınırsız büyüme",
+            "Redundancy ve failover",
+            "Büyük ölçek için tercih edilen"
+          ],
+          "cons": [
+            "Trafik dağıtımı (LB) ve state yönetimi gerekir",
+            "DB'de resharding, hotspot, join gibi yeni karmaşıklıklar"
+          ]
+        }
+      ],
+      "verdict": "Küçükken dikey yeterli ve basit; büyük ölçekte ve yüksek erişilebilirlik için yatay şart."
+    },
+    {
+      "topic": "Web tier: stateful mı stateless mı?",
+      "options": [
+        {
+          "name": "Stateful + sticky sessions",
+          "pros": [
+            "State yerel, ek depoya gitmeye gerek yok"
+          ],
+          "cons": [
+            "Aynı istemci hep aynı sunucuya",
+            "Sticky session ek yükü",
+            "Sunucu ekleme/çıkarma zor",
+            "Arıza yönetimi zor"
+          ]
+        },
+        {
+          "name": "Stateless + paylaşılan veri deposu",
+          "pros": [
+            "Her istek her sunucuya gidebilir",
+            "Daha basit, dayanıklı, ölçeklenebilir",
+            "Autoscaling kolay"
+          ],
+          "cons": [
+            "State için ayrı bir paylaşılan depo (DB, Memcached/Redis, NoSQL) gerekir"
+          ]
+        }
+      ],
+      "verdict": "Yatay ölçekleme ve autoscaling istiyorsan web tier'ı stateless yap."
+    },
+    {
+      "topic": "Cache / CDN expiration süresi",
+      "options": [
+        {
+          "name": "Kısa TTL",
+          "pros": [
+            "Veri daha taze"
+          ],
+          "cons": [
+            "DB'den / origin'den sık yeniden yükleme"
+          ]
+        },
+        {
+          "name": "Uzun TTL",
+          "pros": [
+            "Daha az yeniden yükleme, daha düşük arka uç yükü"
+          ],
+          "cons": [
+            "Bayat (stale) veri riski"
+          ]
+        }
+      ],
+      "verdict": "Ne çok kısa ne çok uzun; verinin değişme hızına ve tazelik ihtiyacına göre dengele. Hiç expiration koymamak da çözüm değil: o zaman veri bellekte süresiz kalır."
+    },
+    {
+      "topic": "Cache eviction politikası",
+      "options": [
+        {
+          "name": "LRU",
+          "pros": [
+            "En popüler; yakın zamanda kullanılan veriyi korur"
+          ],
+          "cons": [
+            "Sık ama uzun aralıklarla kullanılan öğeyi atabilir"
+          ]
+        },
+        {
+          "name": "LFU",
+          "pros": [
+            "Sık kullanılan öğeleri korur"
+          ],
+          "cons": [
+            "Erişim sayısı takibi gerekir"
+          ]
+        },
+        {
+          "name": "FIFO",
+          "pros": [
+            "En basit"
+          ],
+          "cons": [
+            "Popülerliği dikkate almaz"
+          ]
+        }
+      ],
+      "verdict": "Varsayılan LRU; kullanım senaryosu farklıysa LFU veya FIFO."
+    },
+    {
+      "topic": "CDN'de dosyayı süresinden önce güncellemek",
+      "options": [
+        {
+          "name": "Vendor API ile invalidate",
+          "pros": [
+            "URL değişmez"
+          ],
+          "cons": [
+            "Sağlayıcı API'sine bağımlılık"
+          ]
+        },
+        {
+          "name": "Object versioning (image.png?v=2)",
+          "pros": [
+            "Yeni sürüm anında farklı nesne olarak çekilir"
+          ],
+          "cons": [
+            "URL'leri güncellemek gerekir"
+          ]
+        }
+      ],
+      "verdict": "İkisi de geçerli; sürüm parametresi basit ve deterministik, API ise URL'yi koruyarak temizler."
+    },
+    {
+      "topic": "Bileşenleri doğrudan bağlamak mı, message queue mu?",
+      "options": [
+        {
+          "name": "Doğrudan/senkron çağrı",
+          "pros": [
+            "Basit akış"
+          ],
+          "cons": [
+            "Bir taraf yoksa diğeri de takılır",
+            "Uzun işler web sunucusunu meşgul eder",
+            "Birlikte ölçeklenmek zorunda"
+          ]
+        },
+        {
+          "name": "Message queue (asenkron)",
+          "pros": [
+            "Decoupling",
+            "Producer ve consumer bağımsız ölçeklenir",
+            "Arızaya dayanıklı, tampon görevi"
+          ],
+          "cons": [
+            "Ek bileşen ve asenkron akışın yönetimi"
+          ]
+        }
+      ],
+      "verdict": "Uzun süren veya bağımsız ölçeklenmesi gereken işlerde (fotoğraf işleme gibi) kuyruk kullan."
+    },
+    {
+      "topic": "Veritabanını büyütmek: dikey mi sharding mi?",
+      "options": [
+        {
+          "name": "Dikey (daha güçlü makine)",
+          "pros": [
+            "Basit; 24 TB RAM'e kadar gidebilir",
+            "Stack Overflow 2013'te tek master'la idare etti"
+          ],
+          "cons": [
+            "Donanım limiti",
+            "SPOF riski",
+            "Yüksek maliyet"
+          ]
+        },
+        {
+          "name": "Sharding",
+          "pros": [
+            "Veri ve yük birden çok sunucuya yayılır"
+          ],
+          "cons": [
+            "Resharding",
+            "Celebrity/hotspot",
+            "Cross-shard join zorluğu → de-normalization"
+          ]
+        }
+      ],
+      "verdict": "Tek makine yettiği sürece dikey basittir; büyük kullanıcı tabanında sharding'e geç ve sharding key'i eşit dağılım için seç."
+    },
+    {
+      "topic": "Log yönetimi",
+      "options": [
+        {
+          "name": "Sunucu bazında log izleme",
+          "pros": [
+            "Kurulumu kolay"
+          ],
+          "cons": [
+            "Çok sunucuda arama zahmetli"
+          ]
+        },
+        {
+          "name": "Merkezi log toplama",
+          "pros": [
+            "Kolay arama ve görüntüleme"
+          ],
+          "cons": [
+            "Ek araç/servis gerekir"
+          ]
+        }
+      ],
+      "verdict": "Sistem büyüdükçe merkezi toplamaya geç."
+    }
+  ],
+  "simulation": {
+    "title": "Pikselya'yı Büyüt: Sıfırdan Milyonlara Mimar Masası",
+    "goal": "7 trafik dalgasını (1 → 10M eşzamanlı aktif kullanıcı ölçeğine) geç; her dalgayı availability ≥ %99, ortalama yanıt süresi ≤ 200 ms ve bütçe sıfırın üstünde kalarak bitir. Final skoru: 3 yıldız = tüm dalgalarda availability ≥ %99.9 ve ortalama latency ≤ 120 ms.",
+    "mechanic": "2D (isteğe bağlı 3D) mimari tuvali: solda istemciler (tarayıcı + telefon), en sağda DNS bulutu. Oyuncu sağdaki 'parça dükkanı'ndan bileşenleri tuvale sürükler ve kablolarla bağlar: Web Server, Load Balancer, Master DB, Slave DB, Cache Server, CDN, Shared Session Store (NoSQL), Message Queue, Worker, Tools (Logging/Metrics/Automation), Data Center #2, Shard. Bazı parçalar kilitli başlar ve dalgalarla açılır (dalga 1: Web Server + DB ayrımı; 2: LB; 3: Slave DB; 4: Cache + CDN; 5: Session Store + autoscaling; 6: DC2 + MQ + Tools; 7: Shard). Her tick'te (100 ms gerçek zaman = 1 sim saniyesi) istemcilerden renkli parçacıklar (istekler) çıkar: mavi=dinamik okuma, turuncu=yazma, mor=statik dosya, pembe=fotoğraf işleme işi. Parçacıklar kablolar boyunca akar; bir bileşen kapasitesini aşarsa önünde kuyruk birikir (latency artar), kuyruk limiti aşılınca parçacık kırmızı X ile patlar (hata). Rastgele/planlı olaylar: web sunucusu çökmesi, slave çökmesi, master çökmesi, cache restart, CDN kesintisi, US-West veri merkezi kesintisi, ünlü kullanıcı (fictional 'Lara Nova') hotspot'u, fotoğraf yükleme fırtınası. Üst barda canlı metrikler: availability, ortalama latency, DB yükü, cache hit ratio, kuyruk uzunluğu, bütçe. Tools yokken olaylar sessiz kalır ve oyuncu sadece hata patlamalarını görür; Tools varsa olay anında alarm toast'u ve host/aggregated/business metrik paneli açılır. Her dalga sonunda karne: hangi SPOF'lar kaldı, kaç istek bayat veri okudu, ne kadar para harcandı.",
+    "params": "tick=1 sim-saniye; dalga süresi=60 tick; dalga RPS: [5, 50, 300, 1500, 6000, 20000, 60000] (görselleştirmede her parçacık RPS/örnekleme oranı kadar isteği temsil eder); trafik karışımı: statik %50, okuma %35, yazma %10, fotoğraf işi %5; okuma:yazma ≈ 3.5:1 (slider ile 1:1..20:1); Web Server kapasitesi=500 rps, maliyet 10/tick; Load Balancer kapasitesi=100000 rps, maliyet 5; Master DB kapasitesi=1000 yazma-rps + 2000 okuma-rps, maliyet 20; Slave DB okuma kapasitesi=2000 rps, maliyet 15; replikasyon gecikmesi=2 tick; Cache Server kapasitesi=20000 rps, slot=1000 anahtar, maliyet 8, varsayılan TTL=3600 sim-sn (slider 10..86400); çalışma kümesi=5000 sıcak anahtar (Zipf s=1.0); CDN: edge hit latency 40 ms, origin latency 120 ms, maliyet = 0.001/istek transfer + depolanan varlık başına 0.5/tick, varsayılan TTL=86400; Session Store kapasitesi=50000 rps, maliyet 10; MQ: kapasite 100000 mesaj, maliyet 5; Worker: 20 iş/tick, maliyet 6; fotoğraf işi süresi senkron modda bir web sunucusunun 25 rps kapasitesini 5 tick boyunca işgal eder; DC2 maliyeti = DC1'deki bileşenlerin kopyası; Shard kapasitesi = Master DB ile aynı; temel latency: LB 1 ms, web 20 ms, cache 1 ms, DB 50 ms, kuyruk başına +her bekleyen istek için (kuyruk/kapasite)*1000 ms; kuyruk limiti = 2× kapasite; Tools yokken arıza tespit gecikmesi=10 tick, varken 1 tick; başlangıç bütçesi=5000, dalga başına gelir = başarılı istek sayısı * 0.002.",
+    "logic": "DNS: resolve(domain) → LB varsa LB.publicIP, yoksa tek web sunucusunun IP'si; DC2 varsa geoDNS: kullanıcı bölgesine göre x% US-East, (100-x)% US-West; bir DC down ise o DC'nin payı 0, diğerine %100.\nLB: sağlıklı sunucular arasında round-robin. Stateful modda (Session Store yoksa) her kullanıcı ilk eşleştiği sunucuya sticky bağlanır; sticky sunucu düşerse o kullanıcının sonraki isteği başka sunucuya gider ve 'session not found' hatası sayılır (kullanıcı başına 1 hata, sonra yeni sunucuya yeniden sticky olur). Stateful modda autoscaling butonu devre dışı; manuel eklenen sunucu sadece yeni kullanıcıları alır. Stateless modda her istek herhangi bir sunucuya gider, sunucu Session Store'dan state okur (+1 ms).\nAutoscaling (yalnızca stateless): her tick ortalama web doluluğu > %70 ise +1 sunucu (3 tick hazırlık), < %30 ise -1 sunucu (min 2).\nStatik istek: CDN varsa ve kullanıcının en yakın edge'inde varlık TTL içindeyse → hit, 40 ms, web'e yük yok. Miss → CDN origin'den çeker (120 ms), varlığı TTL ile saklar. CDN down ise: 'CDN fallback' anahtarı açıksa istemci origin'e gider (web yükü + 120 ms), kapalıysa istek hata. CDN yoksa her statik istek web sunucusuna yük ve 120 ms.\nOkuma (read-through): web → cache.get(key). Hit ise 1 ms. Miss ise DB okuma: slave varsa sağlıklı slave'ler arasında round-robin, yoksa master; sonra cache.set(key, value, TTL). Cache doluysa seçili eviction politikası (LRU varsayılan; LFU; FIFO) ile bir anahtar çıkarılır. Bir anahtarın TTL'i dolunca silinir.\nYazma: her zaman master'a. Master değeri günceller; cache'teki ilgili anahtar 'cache invalidate' anahtarı açıksa silinir, kapalıysa cache eski değeri tutar (TTL dolana kadar bayat okuma sayılır). Slave'ler yazmayı replikasyon gecikmesi (2 tick) sonra alır; bu pencerede slave'den yapılan okuma bayat sayılır (consistency demonstrasyonu).\nSlave arızası: diğer sağlıklı slave varsa okumalar onlara; hiç sağlıklı slave yoksa okumalar geçici olarak master'a. Oyuncu 'yeni slave' ile değiştirir.\nMaster arızası: slave varsa tespit gecikmesinden (Tools'a bağlı) sonra en güncel slave terfi eder; terfi edene kadar yazmalar hata. Son 2 tick'teki (replikasyon gecikmesi) yazmalar terfi eden slave'de yoktur → 'kayıp yazma' sayacı; oyuncu 'recovery script' butonuna basarsa (maliyet 50, 5 tick) kayıp yazmalar geri yüklenir. Slave yoksa master geri gelene kadar (20 tick) tüm DB işlemleri hata. Terfiden sonra replikasyon için yeni slave eklenmezse uyarı.\nCache restart olayı: o cache sunucusunun tüm anahtarları silinir (cold cache) → DB okuma yükü sıçrar. Birden çok cache sunucusu varsa anahtarlar hash(key) % N ile dağıtılır ve sadece düşen sunucunun payı kaybolur. Overprovision slider'ı (%0-50) cache slotlarını artırır.\nMQ: MQ yoksa fotoğraf işi web sunucusunda senkron çalışır (kapasite işgali). MQ varsa web sunucusu işi kuyruğa ekler (1 ms) ve hemen döner; her tick her worker min(20, kuyruk) iş tüketir. Kuyruk uzunluğu UI'da çubuk; worker ekle/çıkar butonları. Worker'lar 0 iken de producer kuyruğa yazabilir (kuyruk kapasitesine kadar).\nSharding: shard sayısı N; shard = user_id % N. Oyuncu N'yi değiştirirse resharding başlar: taşınması gereken anahtar oranı = |{id : id % N_eski != id % N_yeni}| / toplam (örn. 0..15 için 4→5: 12/16); taşıma süresince (taşınan anahtar / 1000 tick) ilgili shard'lar %50 kapasiteyle çalışır. Celebrity olayı: user_id=7 ('Lara Nova') ve iki fictional ünlü aynı shard'a düşer ve okuma yükünün %40'ını oluşturur → o shard aşırı yüklenir. Oyuncunun çözümü: ünlüyü sürükleyip 'dedicated shard'a atamak (yönlendirme tablosu: celebrity_id → özel shard, diğerleri % N) veya ilgili okumaları cache'lemek. Cross-shard join gerektiren 'kullanıcı + sipariş' sorgusu: de-normalize anahtarı kapalıysa her join 2 shard'a gidip +100 ms ekler; açıksa tek tablo sorgusu.\nTools: Logging/Metrics yoksa olay tespiti 10 tick gecikmeli (bu sürede otomatik failover başlamaz); varsa 1 tick. Automation (CI/deploy) varsa 'kötü deploy' olayı otomatik testte yakalanır ve hata üretmez; yoksa 5 tick boyunca %10 hata.\nSkor: availability = başarılı / toplam istek; ortalama latency; bayat okuma oranı; harcanan bütçe. Dalga geçme koşulu: availability ≥ 0.99 ve avg latency ≤ 200 ms ve bütçe > 0.",
+    "teaches": [
+      "single-server",
+      "dns-request-flow",
+      "web-data-tier-split",
+      "vertical-vs-horizontal",
+      "load-balancer",
+      "single-point-of-failure",
+      "db-replication",
+      "replication-failover",
+      "cache-tier",
+      "cache-considerations",
+      "cache-eviction",
+      "cdn",
+      "cdn-considerations",
+      "stateful-vs-stateless",
+      "autoscaling",
+      "multi-datacenter",
+      "message-queue",
+      "logging-metrics-automation",
+      "sharding",
+      "resharding",
+      "celebrity-hotspot",
+      "join-denormalization",
+      "scaling-checklist"
+    ],
+    "three_d": "İzometrik bir 'veri merkezi şehri': her bileşen bir bina (web sunucuları yeşil kuleler, DB'ler mavi silindir kuleler, cache turkuaz küpler, MQ uzun bir konveyör bant, worker'lar küçük fabrikalar). İstekler parlayan küreler olarak yollarda akar; aşırı yüklenen binalar kırmızı ısınır ve duman çıkarır, çöken bina griye döner ve çatlar. Dalga 6'da kamera yukarı kalkar ve sahne bir 3D dünya küresine dönüşür: US-East ve US-West veri merkezleri küre üzerinde iki şehir, kullanıcılar noktalar, geoDNS ışık hüzmeleriyle en yakın merkeze bağlanır; CDN edge'leri küre yüzeyinde küçük işaretçiler. DC kesintisinde hüzmeler kavis çizerek sağlıklı merkeze yönelir."
+  },
+  "mini_interactions": [
+    {
+      "concept": "cdn",
+      "type": "drag-order",
+      "spec": "Karışık verilen 6 kartı doğru sıraya diz. Doğru sıra: (1) User A, CDN sağlayıcısının alan adına sahip URL ile image.png ister; (2) CDN'de yoksa CDN dosyayı origin'den ister; (3) Origin image.png'yi opsiyonel TTL header'ıyla CDN'e döner; (4) CDN görseli cache'ler ve User A'ya döner; (5) User B aynı görseli ister; (6) TTL dolmadıysa görsel CDN cache'inden döner. Yanlış konumdaki kart kırmızı titrer; doğru dizilince akış animasyonu oynar."
+    },
+    {
+      "concept": "sql-vs-nosql",
+      "type": "sort-into-buckets",
+      "spec": "Kovalar: 'İlişkisel (SQL) yeterli/uygun' ve 'NoSQL düşün'. Kartlar ve doğru kovaları: 'Uygulama süper düşük gecikme istiyor' → NoSQL; 'Veri yapılandırılmamış, ilişki yok' → NoSQL; 'Sadece JSON/XML/YAML serialize-deserialize edeceğim' → NoSQL; 'Devasa miktarda veri saklayacağım' → NoSQL; 'Tablolar arası join yapan raporlar gerekiyor' → SQL; 'Standart, iyi yapılandırılmış ilişkisel veri; özel bir ihtiyaç yok' → SQL. Ek bonus: dört NoSQL kategorisini (key-value, graph, column, document) eşleştir: Cassandra/HBase → column, Neo4j → graph, CouchDB → document, DynamoDB → key-value (DynamoDB için key-value kabul edilir; kitap sadece popüler örnekleri listeler, kategori eşleştirmesi bu oyunda genel bilgi olarak verilir)."
+    },
+    {
+      "concept": "sharding",
+      "type": "calculator",
+      "spec": "Girdi: user_id (tamsayı) ve shard sayısı N (varsayılan 4). Çıktı: shard = user_id % N ve ilgili silindir parlar. Hazır testler: 0→0, 5→1, 10→2, 15→3, 12→0, 14→2. İkinci mod 'Resharding': N'yi 4'ten 5'e değiştir; 0..15 aralığındaki her id için eski ve yeni shard gösterilir, taşınanlar turuncu: sonuç 12/16 taşınır (yerinde kalanlar 0,1,2,3). 0..99 aralığında 80/100 taşınır. Sonuç ekranında 'Bu maliyeti Chapter 5'te consistent hashing ile azaltacağız' notu."
+    },
+    {
+      "concept": "stateful-vs-stateless",
+      "type": "toggle",
+      "spec": "3 kullanıcı (A,B,C), 3 sunucu, Stateful/Stateless toggle ve 'Sunucu 1'i kapat' butonu. Stateful: A→S1, B→S2, C→S3 sticky; S1 kapatılınca A'nın isteği S2'ye gider ve 'kimlik doğrulama başarısız' sonucu çıkar (doğru beklenti). Stateless: session'lar Shared Storage'da; S1 kapatılınca A'nın isteği S2/S3'e gider ve başarılı olur. Ayrıca 'sunucu ekle' denemesi: stateful modda yeni sunucu mevcut kullanıcılara hiç yardım etmez; stateless modda yük anında yayılır. Soru: 'Hangi modda autoscaling kolay?' → Stateless."
+    },
+    {
+      "concept": "cache-considerations",
+      "type": "slider",
+      "spec": "TTL kaydırıcısı (5 sn .. 24 saat, logaritmik) ve 'veri değişme sıklığı' seçici (dakikada bir / saatte bir / günde bir). Simülasyon 1 dakikalık trafikte iki sayaç gösterir: DB yeniden yükleme sayısı (kısa TTL'de yüksek) ve bayat okuma sayısı (uzun TTL'de yüksek). Hedef: her iki sayacı da yeşil bölgede tutan TTL aralığını bul. Ek toggle: 'Cache sunucusunu yeniden başlat' → tüm anahtarlar kaybolur ve DB yükü sıçrar; mesaj: önemli veri kalıcı depoda olmalı."
+    },
+    {
+      "concept": "replication-failover",
+      "type": "step-animation",
+      "spec": "Senaryo kartları ve oyuncunun doğru tepkiyi seçmesi: (a) 3 slave'den Slave1 düştü → doğru: okumalar Slave2/Slave3'e, Slave1 yenisiyle değiştirilir; (b) tek slave var ve düştü → doğru: okumalar geçici olarak master'a, yeni slave eklenir; (c) master düştü → doğru: bir slave master'a terfi eder, işlemler geçici olarak yeni master'da, hemen yeni slave eklenir; (d) terfi eden slave güncel değil → doğru: data recovery script'leri ile eksik veri tamamlanır. Yanlış seçenekler: 'yazmaları slave'lere gönder', 'siteyi bakım moduna al'."
+    }
+  ],
+  "quiz": [
+    {
+      "q": "Kullanıcı tarayıcısına api.mysite.com yazdı. İlk HTTP isteği gönderilmeden önce bu alan adını IP adresine kim çevirir?",
+      "options": [
+        "Web sunucusunun kendisi",
+        "DNS (genellikle üçüncü parti ücretli bir hizmet)",
+        "Load balancer",
+        "CDN edge sunucusu"
+      ],
+      "answer": 1,
+      "explain": "Alan adını IP'ye DNS çözer ve bu hizmet çoğunlukla bizim sunucularımızda değil üçüncü partide barınır. Load balancer cazip bir yanlış: LB'nin public IP'si bile önce DNS'ten öğrenilir."
+    },
+    {
+      "q": "Pikselya'da master/slave replikasyonu kurdun. Bir kullanıcı profil fotoğrafını güncellediğinde bu UPDATE işlemi nereye gitmeli?",
+      "options": [
+        "En az yüklü slave'e",
+        "Tüm slave'lere aynı anda",
+        "Cache sunucusuna, oradan DB'ye",
+        "Master veritabanına"
+      ],
+      "answer": 3,
+      "explain": "Veriyi değiştiren tüm komutlar (insert, update, delete) master'a gider; slave'ler sadece okuma yapar ve veriyi master'dan replikasyonla alır. 'Tüm slave'lere yaz' yanlıştır çünkü slave'ler yazma kabul etmez."
+    },
+    {
+      "q": "Gece 3'te master veritabanı çöktü. Bir slave master'a terfi ettirildi. Üretim ortamında bu terfiyi zorlaştıran temel risk nedir ve nasıl giderilir?",
+      "options": [
+        "Slave'in şeması farklıdır; şema migration'ı çalıştırılır",
+        "Load balancer yeni master'ı tanımaz; DNS kaydı silinir",
+        "Slave'deki veri güncel olmayabilir; eksik veri data recovery script'leriyle tamamlanır",
+        "Cache tamamen boşalır; CDN ile doldurulur"
+      ],
+      "answer": 2,
+      "explain": "Slave master'ın gerisinde kalmış olabilir, bu yüzden eksik veriyi kurtarma script'leriyle tamamlamak gerekir. Diğer seçenekler bölümde anlatılan bir risk değildir; replikadaki şema zaten master'la aynıdır."
+    },
+    {
+      "q": "Kullanıcı tablosu user_id % 4 ile 4 shard'a bölünmüş. user_id = 14 olan kullanıcının verisi hangi shard'dadır?",
+      "options": [
+        "Shard 0",
+        "Shard 1",
+        "Shard 2",
+        "Shard 3"
+      ],
+      "answer": 2,
+      "explain": "14 % 4 = 2, yani shard 2 (shard 2'de 2, 6, 10, 14... bulunur). Shard 3 yanılgısı genelde 14/4 ≈ 3.5'i yuvarlamaktan gelir; kalan alınmalı, bölüm değil."
+    },
+    {
+      "q": "Cache'te expiration süresini çok kısa tuttun. Bunun en olası yan etkisi nedir?",
+      "options": [
+        "Sistem veriyi veritabanından çok sık yeniden yükler ve DB yükü artar",
+        "Cache'teki veri bayatlar ve kullanıcılar eski veriyi görür",
+        "Cache kalıcı depolamaya dönüşür",
+        "LRU eviction devre dışı kalır"
+      ],
+      "answer": 0,
+      "explain": "Kısa TTL verinin sık sık sona ermesine ve DB'den tekrar yüklenmesine yol açar. Bayat veri ise TTL'in çok UZUN olmasının sonucudur; tuzak seçenek budur."
+    },
+    {
+      "q": "Web sunucuların oturum verisini kendi belleğinde tutuyor ve load balancer'da sticky session açık. Bu tasarımın bölümde vurgulanan dezavantajı hangisidir?",
+      "options": [
+        "Statik dosyalar CDN'den servis edilemez",
+        "Veritabanı replikasyonu imkansız hale gelir",
+        "DNS çözümlemesi yavaşlar",
+        "Sunucu eklemek/çıkarmak ve sunucu arızalarını yönetmek zorlaşır, ek yük oluşur"
+      ],
+      "answer": 3,
+      "explain": "Stateful mimaride aynı istemci hep aynı sunucuya gitmek zorundadır; sticky session ek yük getirir, ölçekleme ve arıza yönetimini zorlaştırır. Çözüm state'i paylaşılan bir depoya taşıyıp web tier'ı stateless yapmaktır."
+    },
+    {
+      "q": "Yeni logonu yayınladın ama CDN'deki eski logo.png'nin TTL'i 2 gün daha sürecek. Kullanıcıların hemen yeni logoyu görmesi için bölümde önerilen yollardan biri hangisi?",
+      "options": [
+        "Origin sunucusunu yeniden başlatmak",
+        "Object versioning ile URL'ye sürüm parametresi eklemek (logo.png?v=2) veya CDN sağlayıcısının invalidation API'sini kullanmak",
+        "Cache eviction politikasını LRU'dan FIFO'ya çevirmek",
+        "Load balancer'a yeni bir sunucu eklemek"
+      ],
+      "answer": 1,
+      "explain": "Bir dosyayı süresinden önce CDN'den kaldırmak için vendor API'siyle invalidate edilebilir ya da URL'ye sürüm eklenerek farklı bir nesne servis edilir. Origin'i yeniden başlatmak edge'deki cache'lenmiş kopyayı etkilemez."
+    },
+    {
+      "q": "Sosyal uygulamanda üç süperstarın verisi aynı shard'a düştü ve o shard okuma isteklerinden çöküyor. Bölümde önerilen çözüm hangisi?",
+      "options": [
+        "Her ünlüye ayrı bir shard ayırmak; gerekirse o shard'ı da daha fazla bölmek",
+        "Tüm shard'ları tek bir büyük veritabanında birleştirmek",
+        "Bu shard'a gelen okuma isteklerini reddetmek",
+        "Sharding key'i rastgele bir sayı yapmak"
+      ],
+      "answer": 0,
+      "explain": "Celebrity (hotspot key) probleminde her ünlüye ayrı shard ayırmak, gerekirse daha da bölmek önerilir. Shard'ları birleştirmek, sharding'e geçme sebebimiz olan ölçek sorununu geri getirir."
+    },
+    {
+      "q": "Fotoğraf işleme işleri message queue'ya yazılıyor ve worker'lar tüketiyor. Kampanya günü kuyruk sürekli uzuyor. Doğru hamle nedir?",
+      "options": [
+        "Web sunucularını azaltmak",
+        "Kuyruğu kaldırıp işleri web sunucularında senkron yapmak",
+        "Daha fazla worker (consumer) eklemek",
+        "Kuyruğu boşaltmak için mesajları silmek"
+      ],
+      "answer": 2,
+      "explain": "Producer ve consumer bağımsız ölçeklenir: kuyruk büyüyünce worker eklenir, çoğu zaman boşsa azaltılır. Senkron işleme dönmek decoupling avantajını yok eder ve web sunucularını meşgul eder."
+    },
+    {
+      "q": "geoDNS ile trafik normalde US-East'e %60, US-West'e %40 bölünüyor. US-West veri merkezi tamamen çöktü. Bölümdeki tasarıma göre ne olur?",
+      "options": [
+        "US-West kullanıcıları veri merkezi dönene kadar hata alır",
+        "Trafik CDN'e yönlendirilir ve dinamik istekler CDN'den karşılanır",
+        "US-East'e giden trafik de %40'a düşürülür",
+        "Trafiğin %100'ü sağlıklı veri merkezine (US-East) yönlendirilir"
+      ],
+      "answer": 3,
+      "explain": "Büyük bir veri merkezi kesintisinde tüm trafik sağlıklı merkeze gider. Bunun sorunsuz çalışması için verinin merkezler arasında replike edilmiş olması gerekir; aksi halde kullanıcı verisi olmayan bir merkeze düşebilir."
+    },
+    {
+      "q": "Hangi durumda bölüme göre NoSQL veritabanı doğru seçim olabilir?",
+      "options": [
+        "Veri yapılandırılmamış ve uygulama süper düşük gecikme istiyor",
+        "Birçok tablo arasında karmaşık join sorguları yapılacak",
+        "Ekip yalnızca kanıtlanmış, 40 yıllık bir teknoloji istiyor",
+        "Veri ilişkisel ve iyi yapılandırılmış, özel bir ihtiyaç yok"
+      ],
+      "answer": 0,
+      "explain": "Süper düşük gecikme, yapılandırılmamış/ilişkisel olmayan veri, sadece serileştirme ve devasa veri hacmi NoSQL'i düşündüren durumlardır. Join ihtiyacı tam tersine SQL'i işaret eder; NoSQL genelde join desteklemez."
+    },
+    {
+      "q": "Tek bir cache sunucun var ve mülakatçı 'Bu sunucu düşerse?' diye soruyor. Bölümde SPOF'u hafifletmek için önerilen yaklaşım hangisi?",
+      "options": [
+        "Cache'i kapatıp tüm okumaları DB'ye yönlendirmek",
+        "Farklı veri merkezlerinde birden fazla cache sunucusu kullanmak ve gereken belleği belirli bir yüzde fazlasıyla ayırmak",
+        "Cache'i kalıcı depo olarak kullanıp önemli veriyi orada tutmak",
+        "Expiration policy'yi tamamen kaldırmak"
+      ],
+      "answer": 1,
+      "explain": "Önerilen; birden çok cache sunucusunu farklı veri merkezlerine dağıtmak ve bellek kullanımı arttıkça tampon olsun diye fazladan bellek (overprovision) ayırmaktır. Cache uçucu bellekte olduğu için kalıcı depo olarak kullanılmamalıdır."
+    }
+  ],
+  "interview_tips": [
+    "Mülakata tek sunucuyla başla ve her bileşeni bir problemi çözmek için ekle: 'Neden load balancer? Çünkü tek web sunucusu SPOF ve kapasite limiti var' gibi gerekçelendir.",
+    "Her bileşen eklendiğinde 'bu parça düşerse ne olur?' sorusunu kendin sor: web sunucusu, DB master/slave, cache, CDN, veri merkezi için failover senaryolarını hazır tut.",
+    "Replikasyonda master terfisinin kolay olmadığını, slave'in geride kalabileceğini ve recovery script'leri gerektiğini söylemek derinlik gösterir; multi-master/circular replication'ı sadece alternatif olarak an.",
+    "Cache konuşurken beş başlığı unutma: ne zaman kullanılır (çok okuma, az yazma), expiration, consistency (DB ve cache aynı transaction'da değil), SPOF ve overprovision, eviction (LRU/LFU/FIFO).",
+    "CDN için maliyet, uygun expiry, CDN fallback ve invalidation (API veya ?v=2) başlıklarını sırala; dynamic content caching'in ayrı ve daha yeni bir konu olduğunu belirt.",
+    "Yatay ölçekleme ve autoscaling'den önce web tier'ı stateless yapmayı öner; session verisini paylaşılan bir depoya (ör. NoSQL veya Redis) taşı.",
+    "Çoklu veri merkezinde üç zorluğu say: traffic redirection (geoDNS), data synchronization (replikasyon), test & deployment (otomasyon).",
+    "Sharding'den bahsederken sharding key seçiminin (eşit dağılım) en kritik karar olduğunu vurgula ve resharding, celebrity/hotspot, cross-shard join (de-normalization) zorluklarını kendiliğinden gündeme getir; resharding için consistent hashing'e atıf yap.",
+    "Yaygın tuzak: dikey ölçeklemeyi tamamen küçümsemek. Basit ve çoğu zaman uzun süre yeterli olduğunu (ör. 1 master ile büyük trafik) kabul et, ama limitlerini (donanım tavanı, SPOF, maliyet) net söyle.",
+    "Wrap-up'ta 8 maddelik özeti kullan: stateless web tier, her katmanda redundancy, bolca cache, çoklu veri merkezi, CDN'de statik varlıklar, sharding, katmanları servislere bölme, izleme ve otomasyon. Milyonların ötesi için sistemi daha küçük servislere ayırmayı öner.",
+    "Büyük sistemlerde logging (merkezi toplama), metrikler (host, aggregated, business) ve CI/otomasyonun 'güzel olur' değil 'şart' olduğunu belirtmek olgunluk göstergesidir."
+  ],
+  "glossary": [
+    {
+      "term": "DNS (Domain Name System)",
+      "tr": "Alan adını IP adresine çeviren sistem; genelde üçüncü parti ücretli hizmet."
+    },
+    {
+      "term": "HTTP",
+      "tr": "İstemci ile web sunucusu arasındaki iletişim protokolü."
+    },
+    {
+      "term": "JSON",
+      "tr": "Sadeliği nedeniyle API yanıtlarında yaygın kullanılan veri formatı."
+    },
+    {
+      "term": "Web tier",
+      "tr": "Web/mobil trafiğini karşılayan sunucu katmanı."
+    },
+    {
+      "term": "Data tier",
+      "tr": "Veritabanı sunucularının oluşturduğu veri katmanı."
+    },
+    {
+      "term": "RDBMS / SQL database",
+      "tr": "Veriyi tablo ve satırlarda tutan, join destekleyen ilişkisel veritabanı."
+    },
+    {
+      "term": "NoSQL",
+      "tr": "İlişkisel olmayan veritabanları: key-value, graph, column, document; genelde join yok."
+    },
+    {
+      "term": "Vertical scaling (scale up)",
+      "tr": "Mevcut makineye CPU/RAM/disk ekleyerek büyütmek."
+    },
+    {
+      "term": "Horizontal scaling (scale out)",
+      "tr": "Kaynak havuzuna yeni sunucular ekleyerek büyütmek."
+    },
+    {
+      "term": "Load balancer",
+      "tr": "Gelen trafiği sunucu havuzuna eşit dağıtan bileşen."
+    },
+    {
+      "term": "Private IP",
+      "tr": "Sadece aynı ağdaki sunucuların erişebildiği, internetten erişilemeyen IP."
+    },
+    {
+      "term": "Failover",
+      "tr": "Bir bileşen düştüğünde işi yedeğine devretme."
+    },
+    {
+      "term": "Redundancy",
+      "tr": "Arızaya karşı yedek bileşen bulundurma."
+    },
+    {
+      "term": "SPOF (Single Point of Failure)",
+      "tr": "Düştüğünde tüm sistemi durduran tek bileşen."
+    },
+    {
+      "term": "Database replication",
+      "tr": "Verinin master'dan slave kopyalara çoğaltılması."
+    },
+    {
+      "term": "Master / Slave",
+      "tr": "Master yazmaları alır; slave master'ın kopyasıdır ve okumaları karşılar."
+    },
+    {
+      "term": "Data recovery script",
+      "tr": "Terfi eden slave'deki eksik veriyi tamamlamak için çalıştırılan betik."
+    },
+    {
+      "term": "Multi-master / circular replication",
+      "tr": "Birden çok master'lı veya halka şeklinde replikasyon; daha karmaşık alternatifler."
+    },
+    {
+      "term": "Cache",
+      "tr": "Pahalı veya sık erişilen sonuçları bellekte tutan geçici depolama."
+    },
+    {
+      "term": "Read-through cache",
+      "tr": "Önce cache'e bakan, yoksa DB'den okuyup cache'e yazan strateji."
+    },
+    {
+      "term": "Memcached",
+      "tr": "Basit set/get API'si sunan popüler bellek içi cache sistemi."
+    },
+    {
+      "term": "Expiration policy / TTL",
+      "tr": "Verinin cache'te ne kadar kalacağını belirleyen süre kuralı."
+    },
+    {
+      "term": "Stale data",
+      "tr": "Kaynakta değişmiş ama cache'te eski kalmış veri."
+    },
+    {
+      "term": "Cache eviction",
+      "tr": "Cache dolunca yeni öğeye yer açmak için mevcut öğeyi çıkarma."
+    },
+    {
+      "term": "LRU / LFU / FIFO",
+      "tr": "En uzun süre önce kullanılanı / en az kullanılanı / ilk gireni çıkaran eviction politikaları."
+    },
+    {
+      "term": "Overprovision",
+      "tr": "Gerekenden belirli bir yüzde fazla kaynak (bellek) ayırma."
+    },
+    {
+      "term": "CDN",
+      "tr": "Statik içeriği kullanıcıya yakın sunuculardan dağıtan coğrafi sunucu ağı."
+    },
+    {
+      "term": "Origin",
+      "tr": "CDN'in miss durumunda dosyayı çektiği asıl kaynak (web sunucusu veya S3 gibi depolama)."
+    },
+    {
+      "term": "Object versioning",
+      "tr": "URL'ye sürüm parametresi ekleyerek yeni nesne servis etme (image.png?v=2)."
+    },
+    {
+      "term": "CDN fallback",
+      "tr": "CDN kesintisinde istemcinin kaynağı doğrudan origin'den istemesi."
+    },
+    {
+      "term": "Dynamic content caching",
+      "tr": "HTML sayfalarını path, query string, cookie ve header'a göre cache'leme; kapsam dışı."
+    },
+    {
+      "term": "Stateful server",
+      "tr": "İstemci state'ini istekler arasında hatırlayan sunucu."
+    },
+    {
+      "term": "Stateless server",
+      "tr": "Hiç state tutmayan, state'i paylaşılan depodan okuyan sunucu."
+    },
+    {
+      "term": "Sticky session",
+      "tr": "Load balancer'ın aynı istemciyi hep aynı sunucuya göndermesi."
+    },
+    {
+      "term": "Autoscaling",
+      "tr": "Trafiğe göre sunucuları otomatik ekleme/çıkarma."
+    },
+    {
+      "term": "geoDNS (geo-routing)",
+      "tr": "Alan adını kullanıcının konumuna göre farklı IP'ye çözen DNS hizmeti."
+    },
+    {
+      "term": "Data center",
+      "tr": "Sunucuların barındığı fiziksel tesis; çoklu DC erişilebilirliği artırır."
+    },
+    {
+      "term": "Message queue",
+      "tr": "Asenkron iletişimi sağlayan, bellekte tutulan dayanıklı tampon bileşen."
+    },
+    {
+      "term": "Producer / Consumer",
+      "tr": "Kuyruğa mesaj yayınlayan servis / kuyruktan mesaj alıp işleyen servis."
+    },
+    {
+      "term": "Decoupling / loosely coupled",
+      "tr": "Bileşenlerin birbirine bağımlılığını azaltıp bağımsız çalışıp ölçeklenmesi."
+    },
+    {
+      "term": "Metrics (host / aggregated / business)",
+      "tr": "Makine, katman ve iş seviyesinde sistem sağlığı göstergeleri."
+    },
+    {
+      "term": "Continuous integration (CI)",
+      "tr": "Her kod check-in'inin otomatik doğrulanması."
+    },
+    {
+      "term": "Sharding",
+      "tr": "Veritabanını aynı şemaya sahip, farklı veri tutan parçalara (shard) bölme."
+    },
+    {
+      "term": "Sharding key (partition key)",
+      "tr": "Verinin hangi shard'a gideceğini belirleyen sütun(lar)."
+    },
+    {
+      "term": "Resharding",
+      "tr": "Shard dolduğunda veya dengesizleştiğinde fonksiyonu değiştirip veriyi taşıma."
+    },
+    {
+      "term": "Shard exhaustion",
+      "tr": "Bir shard'ın kapasitesinin tükenmesi."
+    },
+    {
+      "term": "Celebrity / hotspot key problem",
+      "tr": "Belirli bir shard'a orantısız erişim nedeniyle aşırı yüklenmesi."
+    },
+    {
+      "term": "De-normalization",
+      "tr": "Join'den kaçınmak için veriyi tek tabloda sorgulanabilecek şekilde birleştirme."
+    },
+    {
+      "term": "Consistent hashing",
+      "tr": "Resharding'de veri taşımayı azaltan teknik; Chapter 5'te işlenir."
+    }
+  ]
+}

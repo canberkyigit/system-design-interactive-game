@@ -1,0 +1,1024 @@
+{
+  "id": 12,
+  "title_en": "Design a Chat System",
+  "title_tr": "Anlık Mesaj Kalesi",
+  "tagline": "Bu leveli bitirdiğinde 50 milyon günlük kullanıcıya hizmet veren, WebSocket tabanlı, çevrimiçi göstergeli ve çoklu cihaz destekli bir sohbet sistemini uçtan uca tasarlayıp mülakatta savunabileceksin.",
+  "story": "Yeni görevin: hayali sohbet girişimi 'Fısıltı'nın baş mimarı oldun! Kullanıcılar birebir ve en fazla 100 kişilik gruplarda yazışmak, arkadaşlarının yanında yeşil noktayı görmek ve telefonla dizüstü arasında mesajlarını kaybetmeden geçiş yapmak istiyor. Yatırımcılar hedefi koydu: günde 50 milyon aktif kullanıcı ve sonsuza kadar saklanan sohbet geçmişi. Sunucular hazır, protokol seçimi ve mesaj yolları senin elinde — tek bir mesaj bile kaybolmasın!",
+  "builds_on": [
+    "ch01 load-balancer & stateful-vs-stateless: Sistem stateless API servisleri (load balancer arkasında) ve stateful chat servisi olarak ikiye ayrılıyor; bu ayrımın temeli ch01'de.",
+    "ch01 single-point-of-failure: Her şeyi tek sunucuya koymanın neden kırmızı bayrak olduğu SPOF kavramına dayanıyor.",
+    "ch01 message-queue: Message sync queue, gönderen ve alıcıyı birbirinden ayıran kuyruk fikrinin chat'e uyarlanmış hali.",
+    "ch01 db-replication & sharding: Kullanıcı profili gibi genel veriler ilişkisel veritabanında replikasyon ve sharding ile ölçekleniyor.",
+    "ch03 framework (4 adım): Bölüm Step 1–4 yapısını izliyor; özellikle Step 1'deki netleştirme diyaloğu (1-1 mi grup mu?) kritik.",
+    "ch06 kv-store: Sohbet geçmişi için key-value store seçiliyor; yatay ölçekleme ve düşük gecikme gerekçeleri ch06'daki KV tasarımına dayanıyor.",
+    "ch07 snowflake: message_id üretiminde global 64-bit Snowflake üreticisi bir seçenek olarak anılıyor.",
+    "ch10 notification system: Kullanıcı çevrimdışıyken mesaj, push notification ile duyuruluyor; ayrıntılar bildirim sistemi bölümünde."
+  ],
+  "concepts": [
+    {
+      "id": "chat-scope",
+      "name": "Requirements scoping — sohbet uygulamasının kapsamını netleştirme",
+      "explain": "'Sohbet uygulaması' tek bir şey değildir: birebir mesajlaşma odaklı uygulamalar, ofis içi grup sohbeti odaklı araçlar ve büyük gruplarla düşük gecikmeli sesli sohbete odaklanan oyun uygulamaları birbirinden çok farklı tasarımlar gerektirir. Bu yüzden ilk iş, mülakatçının aklındaki türü sorularla ortaya çıkarmaktır; en azından birebir mi grup mu odaklı olduğunu mutlaka netleştir. Bölümdeki diyalogda varılan sonuç şudur: hem birebir hem grup sohbeti, hem mobil hem web, 50 milyon DAU, grup başına en fazla 100 kişi, yalnızca metin mesajı, mesaj uzunluğu 100.000 karakterden az, uçtan uca şifreleme şimdilik yok ve sohbet geçmişi sonsuza kadar saklanacak. Ayrıca aynı hesabın birden çok cihazda aynı anda açık olabilmesi ve push notification desteği isteniyor. Bu kısıtlar sonraki tüm kararları (protokol, depolama, grup akışı) şekillendirir.",
+      "key_points": [
+        "Önce tür: birebir mi, grup mu, ikisi de mi?",
+        "Platform: mobil + web",
+        "Ölçek: 50 milyon DAU",
+        "Grup limiti: en fazla 100 üye",
+        "Özellikler: 1-1 sohbet, grup sohbeti, online göstergesi; sadece metin",
+        "Mesaj boyutu: < 100.000 karakter",
+        "Uçtan uca şifreleme şimdilik kapsam dışı (vakit kalırsa konuşulur)",
+        "Geçmiş: sonsuza kadar saklanır",
+        "Ek hedefler: düşük gecikmeli 1-1 teslim, çoklu cihaz, push bildirimleri",
+        "Tuzak: mülakatçı 1-1 isterken grup sohbetine odaklı sistem tasarlamak"
+      ],
+      "analogy": "Bir aşçıya 'yemek yap' demek yetmez: kahvaltı mı, düğün yemeği mi, 3 kişilik akşam yemeği mi? Malzeme listesi ve mutfak düzeni buna göre tamamen değişir.",
+      "visual": "Ekranda üç kapı: 'Birebir sohbet', 'Ofis grup sohbeti', 'Oyun sesli sohbet'. Oyuncu mülakatçıya soru kartları (Ölçek? Grup limiti? Mesaj boyutu? Şifreleme? Saklama süresi?) atar; her kart çevrilince arkasından cevap çıkar (50M DAU, 100 kişi, <100.000 karakter, şimdilik yok, sonsuza kadar) ve sağdaki 'gereksinim panosu'na yapışır. Kartlar tamamlanınca kapsam panosu yeşile döner."
+    },
+    {
+      "id": "chat-service-role",
+      "name": "Chat service — istemciler arası aracı servis",
+      "explain": "İstemciler (mobil veya web) birbirleriyle doğrudan konuşmaz; her biri merkezi bir chat servisine bağlanır. Bu servisin üç temel görevi vardır: diğer istemcilerden mesajları almak, her mesaj için doğru alıcıları bulup mesajı onlara iletmek ve alıcı çevrimdışıysa mesajı sunucuda tutup o kişi çevrimiçi olunca teslim etmek. Bu üç görev, bölümün geri kalanındaki tüm bileşenlerin neden var olduğunu açıklar.",
+      "key_points": [
+        "İstemciler arasında doğrudan bağlantı yok",
+        "Görev 1: mesajı al",
+        "Görev 2: alıcıyı bul ve ilet (relay)",
+        "Görev 3: alıcı çevrimdışıysa mesajı sakla, sonra teslim et"
+      ],
+      "analogy": "Postane gibi: mektubu sen bırakırsın, postane adresi bulup ulaştırır; alıcı evde değilse mektubu şubede bekletir.",
+      "visual": "Solda gönderen telefon, sağda alıcı telefon, ortada 'Chat service' binası. Mesaj zarfı göndericiden binaya uçar, bina adres defterine bakar, alıcı çevrimiçiyse zarfı iletir; alıcı griyse (çevrimdışı) zarf binanın rafına konur ve alıcı yeşile dönünce rafından çıkıp teslim edilir."
+    },
+    {
+      "id": "http-sender-keepalive",
+      "name": "HTTP + keep-alive — gönderen tarafında klasik istek",
+      "explain": "Çoğu istemci-sunucu uygulamasında isteği istemci başlatır; sohbetin gönderen tarafı da böyledir. Gönderen, chat servisine bir HTTP bağlantısı açıp mesajı yollar ve servise bunu alıcıya iletmesini söyler. keep-alive header'ı bağlantının kalıcı tutulmasını sağladığı için her mesajda yeni TCP handshake yapılmaz; bu da verimlilik getirir. Bölüme göre bazı popüler sohbet uygulamaları da başlangıçta mesaj göndermek için HTTP kullanmıştır. Yani gönderen tarafı için HTTP gayet makul bir seçenektir; asıl zorluk alıcı tarafındadır.",
+      "key_points": [
+        "Gönderen tarafı: istemci başlatır → HTTP doğal uyum",
+        "keep-alive: kalıcı bağlantı, daha az TCP handshake",
+        "Sorun alıcı tarafında: HTTP sunucunun kendiliğinden mesaj itmesine uygun değil"
+      ],
+      "analogy": "Kargo şirketine her paket için yeni sözleşme imzalamak yerine 'abonelik' açmak: kapı açık kalır, her gönderide formalite yok.",
+      "visual": "Gönderen ile sunucu arasında TCP handshake animasyonu (3 ok). keep-alive kapalıyken her mesajda handshake tekrarlanır ve sayaç artar; açıkken tek handshake sonrası mesajlar aynı borudan akar. 'Handshake sayacı' karşılaştırması gösterilir."
+    },
+    {
+      "id": "polling",
+      "name": "Polling — periyodik yoklama",
+      "explain": "HTTP istemci tarafından başlatıldığı için sunucunun alıcıya kendiliğinden mesaj göndermesi kolay değildir; bunu taklit etmek için birkaç teknik geliştirilmiştir. İlki polling'dir: istemci belirli aralıklarla sunucuya 'yeni mesaj var mı?' diye sorar. Yoklama sıklığına bağlı olarak maliyet yüksek olabilir, çünkü sunucu kaynakları çoğu zaman cevabı 'hayır' olan bir soruya harcanır. Sık yoklarsan kaynak israfı, seyrek yoklarsan gecikme artar.",
+      "key_points": [
+        "İstemci periyodik olarak sorar",
+        "Çoğu cevap boş → sunucu kaynağı israfı",
+        "Maliyet yoklama sıklığına bağlı",
+        "Basit ama verimsiz"
+      ],
+      "analogy": "Arka koltuktaki çocuğun her beş dakikada bir 'Geldik mi?' diye sorması: cevap neredeyse hep 'hayır', ama herkes yoruluyor.",
+      "visual": "Zaman çizelgesi (sequence diagram): istemciden sunucuya düzenli aralıklarla ok; çoğu dönüş oku gri 'boş' etiketiyle, nadiren biri yeşil 'mesaj'. Üstte 'boşa giden istek' sayacı tıklar. Yoklama aralığı slider'ı küçüldükçe gri oklar yoğunlaşır."
+    },
+    {
+      "id": "long-polling",
+      "name": "Long polling — uzun süre bekleyen yoklama",
+      "explain": "Long polling'de istemci isteği açık tutar; sunucu yeni mesaj gelene ya da bir zaman aşımı eşiği dolana kadar cevap vermez. İstemci yeni mesajları alır almaz hemen yeni bir istek açarak süreci yeniden başlatır. Polling'e göre daha iyidir ama üç önemli zaafı vardır: HTTP sunucuları genellikle stateless olduğu için gönderen ve alıcı farklı sunuculara düşebilir — round robin load balancing kullanılıyorsa mesajı alan sunucu, alıcının long-polling bağlantısını tutan sunucu olmayabilir. İkincisi, sunucunun istemcinin bağlantısının kopup kopmadığını anlamanın iyi bir yolu yoktur. Üçüncüsü, az yazışan bir kullanıcı için bile zaman aşımlarından sonra periyodik bağlantılar kurulmaya devam eder; yani hâlâ verimsizdir.",
+      "key_points": [
+        "Bağlantı mesaj gelene veya timeout'a kadar açık kalır",
+        "Cevaptan hemen sonra yeni istek açılır",
+        "Zaaf 1: gönderen ve alıcı farklı stateless sunuculara düşebilir (round robin)",
+        "Zaaf 2: sunucu istemcinin koptuğunu iyi anlayamaz",
+        "Zaaf 3: az konuşan kullanıcıda bile timeout sonrası tekrar bağlanma → verimsiz"
+      ],
+      "analogy": "Telefonda 'bir şey olursa hemen söyle, ben hatta bekliyorum' demek; ama hat belli süre sonra kesiliyor, tekrar arıyorsun. Üstelik santral seni bazen yanlış masaya bağlıyor ve haber başka masada kalıyor.",
+      "visual": "Sequence diagram: istemciden sunucuya uzun, sarı bir 'bekleyen istek' çubuğu; mesaj gelince yeşil dönüş, gelmezse timeout'ta gri dönüş ve anında yeni çubuk. İkinci sahnede load balancer round robin ile 3 sunucu: alıcının bekleyen isteği Sunucu 2'de, gönderenin mesajı Sunucu 1'e düşüyor — zarf Sunucu 1'de kırmızı soru işaretiyle bekliyor."
+    },
+    {
+      "id": "websocket",
+      "name": "WebSocket — çift yönlü kalıcı bağlantı",
+      "explain": "WebSocket, sunucudan istemciye asenkron güncelleme göndermek için en yaygın çözümdür. Bağlantıyı istemci başlatır; bağlantı hayata bir HTTP bağlantısı olarak başlar ve tanımlı bir handshake ile WebSocket'e 'yükseltilir' (upgrade). Bundan sonra bağlantı kalıcı ve çift yönlüdür; sunucu istediği an istemciye veri itebilir. 80 veya 443 portlarını kullandığı için (HTTP/HTTPS ile aynı) firewall arkasında bile genellikle çalışır. Çift yönlü olduğu için gönderen tarafında da HTTP yerine WebSocket kullanmamak için güçlü bir teknik sebep yoktur; iki tarafta da WebSocket kullanmak tasarımı ve hem istemci hem sunucu kodunu sadeleştirir. Bedeli: bağlantılar kalıcı olduğu için sunucu tarafında bağlantı yönetimi kritik hale gelir.",
+      "key_points": [
+        "İstemci başlatır, HTTP handshake + upgrade",
+        "Kalıcı ve çift yönlü (bi-directional)",
+        "Port 80/443 → firewall dostu",
+        "Hem gönderme hem alma için kullanılabilir → daha basit tasarım",
+        "Dikkat: kalıcı bağlantılar → sunucuda verimli bağlantı yönetimi şart",
+        "Her şey WebSocket olmak zorunda değil: kayıt, giriş, profil gibi işler klasik HTTP request/response ile yapılabilir"
+      ],
+      "analogy": "Her seferinde mektup yazmak yerine iki ev arasına sürekli açık bir telsiz hattı çekmek: iki taraf da istediği an konuşabilir.",
+      "visual": "İstemci 'GET /ws' kartı ile sunucuya HTTP handshake oku atar, sunucudan yeşil 'Acknowledgement' oku döner; ardından iki uç arasında parlayan, iki yönlü kesik çizgili bir tünel belirir ve mesajlar iki yönde akar. Yanında 80/443 etiketli firewall kapısından tünelin sorunsuz geçtiği gösterilir."
+    },
+    {
+      "id": "stateless-services",
+      "name": "Stateless services — durumsuz API servisleri",
+      "explain": "Sistem üç ana kategoriye ayrılır: stateless servisler, stateful servisler ve üçüncü taraf entegrasyonları. Stateless servisler; giriş, kayıt, kullanıcı profili gibi klasik, dışa açık request/response servisleridir ve birçok uygulamada ortaktır. Bunlar, istekleri yollarına (request path) göre doğru servise yönlendiren bir load balancer'ın arkasında durur; monolitik ya da ayrı mikroservisler olabilir. Bunların çoğunu sıfırdan yazmak gerekmez, piyasadaki hazır servislerle kolayca entegre edilebilir. Derinlemesine ele alınacak tek stateless servis service discovery'dir: görevi istemciye bağlanabileceği chat sunucularının DNS host adlarının listesini vermektir. Şemada bu katmanda service discovery, authentication service, group management ve user profile kutuları bulunur.",
+      "key_points": [
+        "Örnekler: service discovery, authentication, group management, user profile",
+        "Load balancer request path'e göre yönlendirir",
+        "Monolit veya mikroservis olabilir",
+        "Çoğu hazır servis olarak satın alınabilir/entegre edilebilir",
+        "Service discovery: istemciye chat sunucularının DNS host adlarını verir"
+      ],
+      "analogy": "Bir alışveriş merkezinin danışma, kayıt ve otopark gişeleri: herhangi bir görevli işini görebilir, seni hatırlaması gerekmez.",
+      "visual": "Üç kesik çizgili bölge: 'Stateless', 'Stateful', 'Third party'. Stateless bölgede kullanıcıdan http oku load balancer'a, oradan dört kutuya (Service discovery, Authentication, Group management, User profile) dağılır. Bir istek yolu (/login, /profile) yazılı kartla gelir ve LB onu doğru kutuya yollar."
+    },
+    {
+      "id": "stateful-chat-service",
+      "name": "Stateful service — durumlu chat servisi",
+      "explain": "Sistemdeki tek stateful servis chat servisidir. Durumludur, çünkü her istemci bir chat sunucusuyla kalıcı bir ağ bağlantısı sürdürür. Sunucu ayakta olduğu sürece istemci normalde başka bir chat sunucusuna geçmez. Bu yüzden yükün dengeli dağılması kritik olur: service discovery, sunucuların aşırı yüklenmemesi için chat servisiyle yakın koordinasyon içinde çalışır.",
+      "key_points": [
+        "Tek stateful servis: chat service",
+        "Sebep: istemci başına kalıcı WebSocket bağlantısı",
+        "İstemci sunucu ayakta oldukça aynı sunucuda kalır",
+        "Service discovery aşırı yüklenmeyi önlemek için chat servisiyle koordine olur"
+      ],
+      "analogy": "Bir restoranda sana atanmış garson: yemek boyunca hep o gelir; garson aşırı masaya bakıyorsa müdür yeni gelen müşteriyi başka garsona yönlendirir.",
+      "visual": "Kullanıcı ikonları ile chat sunucuları arasında kalıcı ws halatları. Bir sunucunun halat sayısı arttıkça sunucu kırmızılaşır; service discovery ikonu yeni gelen kullanıcıyı daha boş sunucuya yönlendirir."
+    },
+    {
+      "id": "push-notification-integration",
+      "name": "Third-party integration: push notification — üçüncü taraf bildirim entegrasyonu",
+      "explain": "Sohbet uygulaması için en önemli üçüncü taraf entegrasyonu push notification'dır. Uygulama çalışmıyorken bile kullanıcıya yeni mesaj geldiğini haber vermenin yoludur. Doğru entegre edilmesi kritik önemdedir; ayrıntılar bildirim sistemi tasarımı bölümünde (Bölüm 10) anlatılır. Mesaj akışında alıcı çevrimdışıysa mesaj push notification (PN) sunucuları üzerinden duyurulur.",
+      "key_points": [
+        "En önemli üçüncü taraf entegrasyonu",
+        "Uygulama kapalıyken bile haber verir",
+        "Alıcı çevrimdışıysa devreye girer",
+        "Detay: Bölüm 10"
+      ],
+      "analogy": "Kapı zili: evde olmasan da kapıya 'bir paketin var' notu bırakılır.",
+      "visual": "Kapalı (gri ekranlı) bir telefon; PN sunucusundan çıkan bir bildirim balonu ekranı aydınlatır ve 'Yeni mesaj' rozeti belirir."
+    },
+    {
+      "id": "single-server-scalability",
+      "name": "Scalability — tek sunucu mümkün ama kabul edilemez",
+      "explain": "Küçük ölçekte tüm servisler tek sunucuya sığabilir; hatta hedef ölçekte bile teoride tüm kullanıcı bağlantıları tek bir modern bulut sunucusunda tutulabilir. Burada sınırlayıcı faktör büyük ihtimalle bir sunucunun kaldırabileceği eşzamanlı bağlantı sayısıdır. Bölümdeki kaba hesap: 1 milyon eşzamanlı kullanıcı ve bağlantı başına yaklaşık 10K bellek (dile çok bağlı, kaba bir rakam) varsayılırsa tüm bağlantılar için yaklaşık 10GB bellek yeter. Ama her şeyi tek sunucuya koyan bir tasarım mülakatçının kafasında büyük bir kırmızı bayrak kaldırır; en büyük sebep single point of failure'dır. Tek sunucuyla başlamak ise tamamen kabul edilebilir — yeter ki bunun bir başlangıç noktası olduğunu açıkça söyle.",
+      "key_points": [
+        "1M eşzamanlı kullanıcı × ~10K/bağlantı ≈ 10GB bellek",
+        "Sınırlayıcı: sunucu başına eşzamanlı bağlantı sayısı",
+        "Tek sunucu = SPOF → kırmızı bayrak",
+        "Tek sunucuyla başlamak olur ama 'başlangıç noktası' diye belirt"
+      ],
+      "analogy": "Tüm köyün suyunu tek kuyudan çekmek mümkün olabilir; ama kuyu bir gün çökerse köy susuz kalır.",
+      "visual": "Tek bir sunucu kutusunun içine bağlantı topları dolar, bellek çubuğu 10GB'a doğru yükselir (hesap: 1.000.000 × 10KB). Sonra sunucuya 'çökme' yıldırımı düşer ve tüm toplar dağılır; ekranda 'SPOF!' uyarısı."
+    },
+    {
+      "id": "high-level-components",
+      "name": "Adjusted high-level design — düzeltilmiş üst düzey mimari",
+      "explain": "Tüm parçalar birleştiğinde mimari şöyle olur: istemci gerçek zamanlı mesajlaşma için bir chat sunucusuyla kalıcı WebSocket bağlantısı tutar; giriş, kayıt, profil değişikliği gibi her şey ise HTTP ile load balancer üzerinden API sunucularına gider. Chat sunucuları mesaj gönderme/almayı yürütür; presence sunucuları çevrimiçi/çevrimdışı durumunu yönetir (ikisi birlikte 'real time service'i oluşturur). Notification sunucuları push bildirimlerini yollar. En altta key-value store'lar sohbet geçmişini saklar; çevrimdışı bir kullanıcı geri geldiğinde tüm eski sohbetlerini buradan görür.",
+      "key_points": [
+        "Chat servers: mesaj gönderme/alma (ws)",
+        "Presence servers: online/offline durumu (ws)",
+        "API servers: login, signup, profil vb. (http, LB arkasında)",
+        "Notification servers: push bildirimleri",
+        "KV store: sohbet geçmişi kalıcılığı"
+      ],
+      "analogy": "Bir havalimanı: check-in bankoları (API), kontrol kulesiyle sürekli açık telsiz (chat/presence), anons sistemi (notification) ve bagaj deposu (KV store).",
+      "visual": "Üstte User; sola http oku → Load balancer → API servers → Notification servers; sağa ws oku → 'Real time service' kutusu (Chat servers + Presence servers). En altta üç KV store silindiri; tüm servislerden aşağı oklar. Her bileşen tıklanınca görevi balonla açılır."
+    },
+    {
+      "id": "chat-storage-patterns",
+      "name": "Storage: data types & read/write patterns — veri türleri ve erişim desenleri",
+      "explain": "Veri katmanında doğru veritabanı türünü seçmek için önce verinin türüne ve okuma/yazma desenine bakılır. Sohbet sisteminde iki tür veri vardır. Birincisi genel veriler: kullanıcı profili, ayarlar, arkadaş listesi; bunlar sağlam ve güvenilir ilişkisel veritabanlarında tutulur, erişilebilirlik ve ölçek için replikasyon ve sharding kullanılır. İkincisi sohbete özgü olan sohbet geçmişidir ve deseni özeldir: veri miktarı devasadır (bölümde anılan bir çalışmaya göre iki büyük mesajlaşma uygulaması günde 60 milyar mesaj işliyor); sık erişilen yalnızca yakın tarihli sohbetlerdir, eski sohbetlere pek bakılmaz; yine de arama, bahsedilmeleri görme, belirli bir mesaja atlama gibi rastgele erişim gerektiren özellikler desteklenmelidir; birebir sohbet uygulamalarında okuma/yazma oranı yaklaşık 1:1'dir.",
+      "key_points": [
+        "Genel veri (profil, ayar, arkadaş listesi) → ilişkisel DB + replikasyon + sharding",
+        "Sohbet geçmişi: devasa hacim (günde 60 milyar mesaj örneği)",
+        "Çoğunlukla son mesajlar okunur",
+        "Ama arama, mention, mesaja atlama → rastgele erişim de lazım",
+        "1-1 sohbette okuma:yazma ≈ 1:1"
+      ],
+      "analogy": "Kimlik kartların (profil) kasada düzenli dosyalanır; ama günlük mesaj yığını, en üstteki sayfalara sürekli bakılan ama bazen aranıp eski bir sayfaya atlanan dev bir defter gibidir.",
+      "visual": "İki depo: solda düzenli raflı 'İlişkisel DB' (profil kartları), sağda hızla büyüyen bir mesaj kulesi. Kulenin üst katları parlak (sık erişim), alt katları soluk; ara sıra bir 'arama' feneri alt katlardan birine iner. Yanda okuma/yazma terazisi 1:1 dengede."
+    },
+    {
+      "id": "kv-store-choice",
+      "name": "Key-value store for chat history — sohbet geçmişi için KV store",
+      "explain": "Bölüm, sohbet geçmişi için key-value store önerir ve dört gerekçe sunar. KV store'lar yatay ölçeklemeyi kolaylaştırır. Veriye çok düşük gecikmeyle erişim sağlar. İlişkisel veritabanları verinin uzun kuyruğunu (long tail) iyi idare edemez: indeksler büyüdükçe rastgele erişim pahalılaşır. Son olarak kanıtlanmış sohbet uygulamaları da KV store kullanır; bölümde verilen örneklere göre birinde HBase, diğerinde Cassandra tercih edilmiştir.",
+      "key_points": [
+        "Kolay yatay ölçekleme",
+        "Çok düşük erişim gecikmesi",
+        "İlişkisel DB'de büyük indeks → pahalı rastgele erişim (long tail sorunu)",
+        "Sahada kanıtlanmış: HBase ve Cassandra örnekleri"
+      ],
+      "analogy": "Kütüphanede her kitabı alfabetik dev bir katalogla aramak yerine, her kitabın raf numarasını doğrudan veren bir anahtarlık panosu kullanmak.",
+      "visual": "Yan yana iki yarış pisti: 'İlişkisel DB' ve 'KV store'. Veri miktarı slider'ı artırıldıkça ilişkisel pistte indeks ağacı büyür ve rastgele erişim koşucusu yavaşlar; KV pistinde yeni düğümler eklenip (yatay ölçek) hız sabit kalır."
+    },
+    {
+      "id": "message-table-1on1",
+      "name": "Message table (1 on 1) — birebir sohbet mesaj tablosu",
+      "explain": "Depolamadaki en önemli veri mesaj verisidir. Birebir sohbet için mesaj tablosunun alanları şunlardır: message_id (birincil anahtar), message_from, message_to, content (metin) ve created_at (zaman damgası). Mesaj sırasını belirleyen birincil anahtar message_id'dir. created_at'e güvenilemez, çünkü iki mesaj aynı anda oluşturulmuş olabilir ve bu durumda sıra belirsiz kalır.",
+      "key_points": [
+        "Alanlar: message_id, message_from, message_to, content, created_at",
+        "Primary key: message_id",
+        "Sıralama message_id ile yapılır",
+        "created_at yetmez: aynı anda iki mesaj olabilir"
+      ],
+      "analogy": "Banka kuyruğunda sıra fişi: iki kişi aynı saniyede gelse bile fiş numaraları farklıdır ve sırayı o belirler, saat değil.",
+      "visual": "Tablo kartı 'message' animasyonla kurulur. İki mesaj aynı created_at (12:00:00) ile gelir, sıralayıcı kafası karışır (dönen soru işareti); sonra message_id 101 ve 102 verilince mesajlar net biçimde sıraya dizilir."
+    },
+    {
+      "id": "group-message-table",
+      "name": "Group message table — grup sohbeti mesaj tablosu",
+      "explain": "Grup sohbeti tablosunda birleşik (composite) birincil anahtar (channel_id, message_id)'dir. Diğer alanlar user_id, content ve created_at'tir. Burada channel ve group aynı anlamdadır. channel_id partition key olarak seçilir, çünkü grup sohbetindeki tüm sorgular tek bir kanal içinde çalışır; böylece bir grubun mesajları aynı bölümde birlikte durur.",
+      "key_points": [
+        "Alanlar: channel_id, message_id, user_id, content, created_at",
+        "Composite primary key: (channel_id, message_id)",
+        "Partition key: channel_id",
+        "Neden: grup sorguları hep tek kanal içinde"
+      ],
+      "analogy": "Her sınıfın ayrı defteri: önce defter (channel_id) seçilir, sonra içindeki sayfa numarası (message_id).",
+      "visual": "Mesaj kartları renkli kanallara (mavi=kanal 7, turuncu=kanal 9) göre farklı partition kutularına akar; her kutunun içinde message_id'ye göre sıralanırlar. 'Kanal 7 sohbetini getir' sorgusu yalnızca mavi kutuyu aydınlatır."
+    },
+    {
+      "id": "message-id-generation",
+      "name": "message_id generation — mesaj kimliği üretimi",
+      "explain": "message_id, mesajların sırasını sağlama sorumluluğunu taşır; bu yüzden iki şartı sağlamalıdır: ID'ler eşsiz olmalı ve zamana göre sıralanabilir olmalı, yani yeni satırların ID'si eskilerden büyük olmalı. Akla gelen ilk fikir MySQL'deki auto_increment'tir; ancak NoSQL veritabanları genelde böyle bir özellik sunmaz. İkinci yol, Snowflake gibi global bir 64-bit sıra numarası üretici kullanmaktır (Bölüm 7). Son yol yerel (local) sıra numarası üretecidir: ID'ler yalnızca bir grup içinde eşsizdir. Bu işe yarar çünkü sıranın birebir kanal veya grup kanalı içinde korunması yeterlidir; üstelik global ID'ye göre uygulaması daha kolaydır.",
+      "key_points": [
+        "Şart 1: eşsiz",
+        "Şart 2: zamana göre sıralanabilir (yeni > eski)",
+        "auto_increment: NoSQL'de genelde yok",
+        "Global 64-bit (Snowflake): Bölüm 7'deki çözüm",
+        "Local sequence: sadece kanal içinde eşsiz; yeterli ve daha kolay"
+      ],
+      "analogy": "Her apartmanın kendi daire numaraları: 'Daire 5' şehirde tek değil ama apartman içinde tek; mektubu doğru yere ulaştırmak için bu yeter.",
+      "visual": "Üç makine kartı: 'auto_increment' (NoSQL etiketiyle üstü çizilir), 'Global Snowflake' (dünya ikonlu, tüm kanallar için tek sayaç), 'Local sequence' (her kanalın kendi küçük sayacı). Mesajlar gelince her kanal sayacı 1,2,3 diye bağımsız artar; kanal içinde sıra doğru kalır."
+    },
+    {
+      "id": "service-discovery",
+      "name": "Service discovery (Zookeeper) — en uygun chat sunucusunu önerme",
+      "explain": "Service discovery'nin temel rolü, coğrafi konum ve sunucu kapasitesi gibi kriterlere göre istemciye en uygun chat sunucusunu önermektir. Apache Zookeeper bu iş için popüler bir açık kaynak çözümdür: kullanılabilir tüm chat sunucularını kaydeder ve önceden tanımlı kriterlere göre en iyisini seçer. Akış: kullanıcı uygulamaya giriş yapmaya çalışır; load balancer giriş isteğini API sunucularına gönderir; backend kullanıcıyı doğruladıktan sonra service discovery en iyi chat sunucusunu bulur (örnekte sunucu 2) ve bilgisini kullanıcıya döner; kullanıcı o chat sunucusuna WebSocket ile bağlanır. Bir chat sunucusu çökerse yine service discovery istemcilere yeni bağlanacakları sunucuyu sağlar.",
+      "key_points": [
+        "Kriterler: coğrafi konum, sunucu kapasitesi vb.",
+        "Zookeeper: sunucuları kaydeder, kriterlere göre seçer",
+        "Giriş → LB → API servers → (auth) → service discovery → sunucu bilgisi döner → ws bağlantısı",
+        "Sunucu çökmesinde yeni sunucu atamak da onun işi"
+      ],
+      "analogy": "Otel resepsiyonu: kimliğini kontrol eder, sonra boş ve sana en yakın odanın anahtarını verir; odaya artık kendin gidersin.",
+      "visual": "Numaralı 4 adımlı animasyon: (1) User A'dan 'login' oku LB'ye, (2) LB'den API servers'a, (3) API servers'tan 'Service discovery (Zookeeper)' kutusuna; kutunun içindeki Chat server 1..N kapasite çubuklarıyla görünür, en uygun olan (server 2) yanıp söner ve bilgisi geri döner, (4) User A ile Chat server 2 arasında ws tüneli açılır."
+    },
+    {
+      "id": "one-on-one-flow",
+      "name": "1 on 1 chat flow — birebir mesaj akışı",
+      "explain": "A kullanıcısı B'ye mesaj gönderdiğinde akış şöyledir: A mesajı bağlı olduğu Chat server 1'e yollar. Chat server 1, ID generator'dan bir mesaj ID'si alır. Ardından mesajı message sync queue'ya gönderir. Mesaj key-value store'a kaydedilir. B çevrimiçiyse mesaj, B'nin bağlı olduğu Chat server 2'ye iletilir; B çevrimdışıysa push notification (PN) sunucularından bildirim gönderilir. Son olarak Chat server 2, B ile arasındaki kalıcı WebSocket bağlantısı üzerinden mesajı B'ye ulaştırır.",
+      "key_points": [
+        "ID önce alınır (sıralama için)",
+        "Message sync queue gönderen ve alıcı sunucularını ayırır",
+        "Her mesaj KV store'a kalıcı yazılır",
+        "Online → alıcının chat sunucusu; offline → PN servers",
+        "Son teslim kalıcı WebSocket ile"
+      ],
+      "analogy": "Kargo: şube (Chat server 1) paketi barkodlar (ID), ayırma merkezine (queue) yollar, arşive kayıt düşülür; alıcı evdeyse dağıtım şubesi (Chat server 2) teslim eder, değilse kapıya not (push) bırakılır.",
+      "visual": "Figür 12-12 benzeri: User A → Chat server 1 (1), yandaki ID generator'dan numara etiketi alır (2), zarf kuyruk şeridine girer (3), şeritten KV store'a kopya düşer (4), kuyruk çıkışında 'online/offline' makası: online ise Chat server 2'ye (5a) ve User B'ye (6), offline ise PN servers'a (5b). Oyuncu B'nin online/offline düğmesini değiştirip iki dalı izler."
+    },
+    {
+      "id": "multi-device-sync",
+      "name": "Multi-device sync — cur_max_message_id ile çoklu cihaz eşitleme",
+      "explain": "Birçok kullanıcının birden fazla cihazı vardır. Örnekte A'nın telefonu ve dizüstü bilgisayarı aynı Chat server 1'e ayrı WebSocket bağlantılarıyla bağlıdır (sunucuda her cihaz için ayrı oturum). Her cihaz, kendisindeki en son mesaj ID'sini tutan cur_max_message_id adlı bir değişken saklar. Bir mesaj iki koşulu sağlıyorsa o cihaz için yeni mesajdır: alıcı ID'si o an giriş yapmış kullanıcının ID'sine eşittir ve KV store'daki message_id, cihazın cur_max_message_id değerinden büyüktür. Her cihazın kendi cur_max_message_id'si olduğundan, her cihaz KV store'dan kendi eksiklerini kolayca çeker. Figürdeki örnekte telefonun değeri 653, dizüstünün 842'dir.",
+      "key_points": [
+        "Her cihaz ayrı WebSocket oturumu",
+        "Her cihaz kendi cur_max_message_id'sini tutar",
+        "Yeni mesaj koşulu: recipient_id == giriş yapan kullanıcı VE message_id > cur_max_message_id",
+        "Eşitleme: cihaz KV store'dan eksiklerini çeker",
+        "message_id'nin sıralanabilir olması bu yüzden şart"
+      ],
+      "analogy": "Bir dizi izliyorsun: telefonda 5. bölümde, laptopta 8. bölümdesin. Her cihaz 'en son nerede kaldım' ayracını tutar ve oradan sonrasını getirir.",
+      "visual": "İki cihaz kartı: 'Telefon cur_max=653', 'Laptop cur_max=842'. KV store'da 600–900 arası mesaj çubukları. 'Sync' tuşuna basınca telefon 654–900, laptop 843–900 aralığındaki (ve recipient=A olan) çubukları çeker; çekilen çubuklar cihaza uçar ve ayraç 900'e kayar."
+    },
+    {
+      "id": "small-group-flow",
+      "name": "Small group chat flow — inbox modeliyle küçük grup akışı",
+      "explain": "Grup sohbeti birebir sohbetten daha karmaşıktır. 3 kişilik bir grupta (A, B, C) A mesaj gönderdiğinde, mesaj her grup üyesinin message sync queue'suna kopyalanır: biri B için, biri C için. Message sync queue'yu alıcının gelen kutusu (inbox) gibi düşünebilirsin. Bu tasarım küçük gruplar için iyidir, çünkü her istemcinin yeni mesajlar için yalnızca kendi inbox'una bakması yeterlidir ve grup küçükken her alıcıya bir kopya saklamak çok pahalı değildir. Bölüme göre büyük bir mesajlaşma uygulaması da benzer bir yaklaşım kullanıp grubu 500 üyeyle sınırlar. Ancak çok kalabalık gruplarda her üye için kopya saklamak kabul edilemez. Alıcı tarafında ise bir alıcı birden çok kişiden mesaj alabilir; tek inbox'u farklı göndericilerden (farklı chat sunucuları üzerinden) gelen mesajları içerir.",
+      "key_points": [
+        "Gönderilen mesaj her üyenin inbox'una kopyalanır",
+        "Message sync queue = alıcının inbox'u",
+        "Artı: istemci sadece kendi inbox'unu kontrol eder → basit sync",
+        "Artı: küçük grupta kopya maliyeti düşük",
+        "Benzer yaklaşım kullanan bir uygulama grubu 500 üyeyle sınırlıyor",
+        "Eksi: büyük gruplarda üye başına kopya kabul edilemez",
+        "Bir inbox farklı göndericilerden mesaj toplar"
+      ],
+      "analogy": "Apartmanda duyuru: yönetici her daireye ayrı fotokopi bırakır; 3 daire için sorun değil, 100.000 dairelik site için kâğıt ve zaman yetmez.",
+      "visual": "User A'dan çıkan bir zarf Chat server 1'de klonlanır ve B ile C'nin ayrı posta kutularına (kuyruk şeritleri) uçar. İkinci sahnede C'nin kutusuna hem A'dan (Chat server 1 üzerinden) hem B'den (Chat server 2 üzerinden) zarflar akar. Grup üye slider'ı arttıkça 'kopya sayısı' ve 'depolama' sayaçları büyür; 500'ün üstünde kırmızı uyarı."
+    },
+    {
+      "id": "presence-login-logout",
+      "name": "Online presence: login & logout — giriş ve çıkışta durum güncelleme",
+      "explain": "Çevrimiçi göstergesi (genelde profil resminin yanındaki yeşil nokta) birçok sohbet uygulamasının temel özelliğidir. Yüksek seviyeli tasarımda presence sunucuları çevrimiçi durumu yönetir ve istemcilerle WebSocket üzerinden konuşur. Giriş akışında: istemci ile gerçek zamanlı servis arasında WebSocket kurulduktan sonra kullanıcının durumu (online) ve last_active_at zaman damgası KV store'a kaydedilir; gösterge kullanıcıyı çevrimiçi gösterir. Çıkış akışında: istek API sunucularından presence sunucularına gider ve KV store'daki durum offline yapılır; gösterge çevrimdışı gösterir.",
+      "key_points": [
+        "Presence servers durumu yönetir, ws ile konuşur",
+        "Login: ws kurulunca {status: online, last_active_at} KV'ye yazılır",
+        "Logout: API servers → presence servers → KV'de status: offline",
+        "Durum değiştiren 3 akış: login, logout, bağlantı kopması"
+      ],
+      "analogy": "İş yerindeki giriş-çıkış kartı: içeri girince panoda adının yanında yeşil ışık yanar, çıkış kartını okutunca söner.",
+      "visual": "User A ↔ ws ↔ Presence servers → KV store; KV kartında '{status: online, last_active_at: ...}' yazar ve A'nın avatarına yeşil nokta yanar. Logout butonuna basılınca istek API servers → Presence servers → KV yolunu izler, kart '{status: offline}' olur, nokta griye döner."
+    },
+    {
+      "id": "heartbeat",
+      "name": "Heartbeat — kopmalara dayanıklı çevrimiçi tespiti",
+      "explain": "İnternet bağlantıları her zaman stabil değildir; bağlantı koptuğunda istemciyle sunucu arasındaki kalıcı bağlantı da kaybolur. Saf yaklaşım, kopunca kullanıcıyı çevrimdışı, tekrar bağlanınca çevrimiçi yapmaktır; ama bu ciddi bir kusur taşır: kullanıcılar kısa sürede sık sık kopup bağlanır (örneğin tünelden geçerken). Her kopma/bağlanmada durumu güncellemek göstergeyi sürekli yanıp söndürür ve kötü bir kullanıcı deneyimi yaratır. Çözüm heartbeat mekanizmasıdır: çevrimiçi istemci düzenli aralıklarla presence sunucularına bir heartbeat olayı yollar. Sunucu belirli bir süre (x saniye) içinde heartbeat alırsa kullanıcı çevrimiçi sayılır, almazsa çevrimdışı. Bölümün örneğinde istemci 5 saniyede bir heartbeat yollar; 3 heartbeat'ten sonra bağlantı kopar ve x = 30 saniye içinde geri gelmez, durum offline olur (30 sadece mantığı göstermek için seçilmiş keyfi bir sayı).",
+      "key_points": [
+        "Saf yaklaşım: her kopmada offline → gösterge titrer, kötü UX",
+        "Heartbeat: istemci periyodik sinyal yollar",
+        "Kural: son x saniyede heartbeat geldiyse online, yoksa offline",
+        "Örnek: 5 sn aralık, x = 30 sn (keyfi örnek değer)",
+        "Kısa kopmalar (tünel) durumu değiştirmez"
+      ],
+      "analogy": "Dağcının telsizle 5 dakikada bir 'iyiyim' demesi: bir anons kaçarsa panik yok, ama yarım saat ses gelmezse kurtarma ekibi 'kayıp' ilan eder.",
+      "visual": "Sequence diagram: istemciden sunucuya 5 sn arayla 'heartbeat' okları, her birinde sunucu tarafında yeşil nokta. Sonra oklar durur; sunucuda 30'dan geri sayan bir sayaç; sıfıra ulaşınca nokta kırmızıya döner. Ayrı bir 'tünel' modunda bağlantı 8 sn kopup geri gelir, sayaç sıfırlanır ve nokta hiç kırmızı olmaz; aynı senaryo 'saf mod'da noktayı iki kez titretir."
+    },
+    {
+      "id": "presence-fanout",
+      "name": "Online status fanout (pub/sub) — durum değişikliğini arkadaşlara yayma",
+      "explain": "A'nın arkadaşları onun durum değişikliğini nasıl öğrenir? Presence sunucuları publish-subscribe modeli kullanır: her arkadaş çifti için bir kanal vardır. A'nın durumu değiştiğinde olay üç kanala yayınlanır: A-B, A-C ve A-D. Bu kanallara sırasıyla B, C ve D abonedir; böylece arkadaşlar güncellemeyi kolayca alır. İstemci-sunucu iletişimi yine gerçek zamanlı WebSocket üzerindendir. Bu tasarım küçük kullanıcı grupları için etkilidir (benzer yaklaşımı kullanan bir uygulama grubu 500 ile sınırlar). Daha büyük gruplarda herkese haber vermek pahalı ve yavaştır: 100.000 üyeli bir grupta her durum değişikliği 100.000 olay üretir. Bu darboğaz için olası çözüm, çevrimiçi durumunu yalnızca kullanıcı gruba girdiğinde veya arkadaş listesini elle yenilediğinde çekmektir.",
+      "key_points": [
+        "Her arkadaş çifti için bir pub/sub kanalı (A-B, A-C, A-D)",
+        "Durum değişince kullanıcının tüm çift kanallarına publish",
+        "Arkadaşlar kendi kanallarına subscribe, ws ile alır",
+        "Küçük gruplar için iyi",
+        "100.000 üye → her değişiklik 100.000 olay",
+        "Büyük grup çözümü: durumu gruba girişte veya elle yenilemede çek (lazy fetch)"
+      ],
+      "analogy": "Küçük bir arkadaş grubunda 'evdeyim' mesajını herkese tek tek atmak kolay; ama 100.000 kişilik bir stadyuma her oturup kalktığında anons yaptırmak saçma olur — isteyen kendisi baksın.",
+      "visual": "Ortada 'Presence servers' bölgesi içinde A-B, A-C, A-D kuyruk şeritleri; A'nın durumu değişince üç şeride aynı anda ışık topu gönderilir, sağdaki B, C, D abonelikleri ışığı alır. Grup üye sayısı slider'ı 100.000'e çekilince ışık topları yağmura dönüşür, 'olay/değişiklik' sayacı 100.000 gösterir; 'lazy fetch' anahtarı açılınca yağmur durur ve sadece gruba giren kullanıcı bir kez sorgu atar."
+    },
+    {
+      "id": "chat-wrapup",
+      "name": "Wrap-up talking points — ek tartışma konuları ve hata yönetimi",
+      "explain": "Özet mimari: gerçek zamanlı iletişim için WebSocket; gerçek zamanlı mesajlaşma için chat sunucuları, çevrimiçi durumu için presence sunucuları, bildirimler için push notification sunucuları, sohbet geçmişi için KV store'lar ve diğer işlevler için API sunucuları. Vakit kalırsa konuşulacaklar: fotoğraf ve video gibi medya dosyalarını desteklemek (metinden çok büyük oldukları için sıkıştırma, bulut depolama ve küçük resimler/thumbnail önemli konular); uçtan uca şifreleme (sadece gönderen ve alıcı mesajı okuyabilir); istemci tarafında mesaj önbelleği ile veri transferini azaltmak; yükleme süresini iyileştirmek (bir ofis sohbet şirketinin kullanıcı verisini ve kanalları coğrafi dağıtık bir ağda önbelleğe alması örneği); hata yönetimi. Hata yönetiminde: bir chat sunucusunda yüz binlerce kalıcı bağlantı olabilir; sunucu çökerse service discovery (Zookeeper) istemcilere yeni bağlanacakları bir chat sunucusu verir. Mesajların yeniden gönderilmesi için retry ve kuyruklama yaygın tekniklerdir.",
+      "key_points": [
+        "Medya desteği: sıkıştırma, bulut depolama, thumbnail",
+        "End-to-end encryption: yalnız gönderen ve alıcı okur",
+        "İstemci tarafı önbellek: daha az veri transferi",
+        "Yükleme süresi: coğrafi dağıtık önbellek ağı",
+        "Chat sunucusu çökerse: Zookeeper yeni sunucu verir",
+        "Mesaj tekrar gönderimi: retry + queueing"
+      ],
+      "analogy": "Ana bina hazır; şimdi asansör (medya), kasa dairesi (şifreleme), lobi büfesi (istemci cache), şubeler (coğrafi cache) ve yangın merdiveni (hata yönetimi) planı konuşuluyor.",
+      "visual": "Mimari şemanın etrafında beş 'genişleme' rozeti: Medya, E2E kilidi, İstemci cache, Coğrafi cache, Hata yönetimi. Hata rozeti tıklanınca bir chat sunucusu patlar, bağlantılar kopar, Zookeeper ikonu kullanıcıları yeni sunucuya yönlendirir; gönderilemeyen bir zarf kuyrukta bekleyip retry ile tekrar yollanır."
+    }
+  ],
+  "flows": [
+    {
+      "name": "Giriş ve chat sunucusu atama (service discovery)",
+      "steps": [
+        "User A uygulamaya giriş (login) isteği yollar.",
+        "Load balancer isteği API servers'a iletir.",
+        "Backend kullanıcıyı doğrular; Service discovery (Zookeeper) coğrafi konum ve kapasiteye göre en iyi chat sunucusunu (örnekte Chat server 2) seçer ve bilgisini User A'ya döndürür.",
+        "User A, Chat server 2'ye WebSocket ile bağlanır.",
+        "Presence servers, User A için {status: online, last_active_at} kaydını KV store'a yazar."
+      ]
+    },
+    {
+      "name": "Birebir mesaj akışı (User A → User B)",
+      "steps": [
+        "User A mesajı WebSocket üzerinden Chat server 1'e gönderir.",
+        "Chat server 1, ID generator'dan bir message_id alır.",
+        "Chat server 1 mesajı message sync queue'ya koyar.",
+        "Mesaj key-value store'a kalıcı olarak yazılır.",
+        "5a: User B çevrimiçiyse mesaj, B'nin bağlı olduğu Chat server 2'ye iletilir.",
+        "5b: User B çevrimdışıysa PN servers push notification gönderir.",
+        "Chat server 2, kalıcı WebSocket bağlantısı üzerinden mesajı User B'ye teslim eder."
+      ]
+    },
+    {
+      "name": "Çoklu cihaz eşitleme",
+      "steps": [
+        "User A'nın telefonu ve laptop'u ayrı WebSocket oturumlarıyla Chat server 1'e bağlıdır.",
+        "Her cihaz kendi cur_max_message_id değerini tutar (ör. telefon 653, laptop 842).",
+        "Cihaz KV store'dan recipient_id = A ve message_id > cur_max_message_id olan mesajları çeker.",
+        "Cihaz yeni mesajları gösterir ve cur_max_message_id'yi en büyük alınan ID'ye günceller."
+      ]
+    },
+    {
+      "name": "Küçük grup mesaj akışı (A, B, C)",
+      "steps": [
+        "User A grup mesajını Chat server 1'e gönderir.",
+        "Chat server 1 mesajı her alıcı üyenin message sync queue'suna (inbox) kopyalar: biri B'ye, biri C'ye.",
+        "B ve C yalnızca kendi inbox'larını kontrol ederek yeni mesajı alır.",
+        "Alıcı tarafında, C'nin tek inbox'u hem A'dan (Chat server 1) hem B'den (Chat server 2) gelen mesajları toplar."
+      ]
+    },
+    {
+      "name": "Çıkış (logout) akışı",
+      "steps": [
+        "User A logout isteğini API servers'a yollar.",
+        "API servers isteği Presence servers'a iletir.",
+        "Presence servers KV store'da User A'nın durumunu {status: offline} yapar.",
+        "Çevrimiçi göstergesi A'yı çevrimdışı gösterir."
+      ]
+    },
+    {
+      "name": "Bağlantı kopması (heartbeat)",
+      "steps": [
+        "Çevrimiçi istemci her 5 saniyede bir Presence servers'a heartbeat yollar.",
+        "Presence servers her heartbeat'te son görülme zamanını günceller; durum online kalır.",
+        "Bağlantı koparsa heartbeat'ler durur.",
+        "x = 30 saniye içinde yeni heartbeat gelmezse Presence servers durumu offline yapar; içinde gelirse hiçbir değişiklik olmaz."
+      ]
+    },
+    {
+      "name": "Durum yayma (online status fanout)",
+      "steps": [
+        "User A'nın durumu değişir (online → offline ya da tersi).",
+        "Presence servers olayı A'nın her arkadaş çifti kanalına yayınlar: A-B, A-C, A-D.",
+        "B, C ve D kendi kanallarına abone oldukları için güncellemeyi WebSocket ile alır.",
+        "Büyük gruplarda bunun yerine durum yalnızca gruba girişte veya arkadaş listesi elle yenilendiğinde çekilir."
+      ]
+    },
+    {
+      "name": "Chat sunucusu çökmesi (hata yönetimi)",
+      "steps": [
+        "Bir chat sunucusu çevrimdışı olur; üzerindeki yüz binlerce kalıcı bağlantı kopar.",
+        "İstemciler service discovery'ye (Zookeeper) başvurur.",
+        "Zookeeper sağlıklı bir chat sunucusu önerir; istemciler yeni WebSocket bağlantısı kurar.",
+        "Teslim edilemeyen mesajlar retry ve kuyruklama ile yeniden gönderilir."
+      ]
+    }
+  ],
+  "numbers": [
+    {
+      "label": "Günlük aktif kullanıcı",
+      "value": "50 milyon DAU",
+      "note": "Tasarımın hedef ölçeği; tek sunucuyla bitmeyeceğini gösterir."
+    },
+    {
+      "label": "Grup üye limiti",
+      "value": "en fazla 100 kişi",
+      "note": "Küçük grup olduğu için inbox'a kopya modeli (fan-out on write) mantıklı."
+    },
+    {
+      "label": "Mesaj uzunluğu",
+      "value": "< 100.000 karakter, yalnızca metin",
+      "note": "Medya yok; ekler wrap-up konusu."
+    },
+    {
+      "label": "Sohbet geçmişi saklama",
+      "value": "sonsuza kadar",
+      "note": "Devasa ve sürekli büyüyen veri → KV store tercihi."
+    },
+    {
+      "label": "Tek sunucu bellek hesabı",
+      "value": "1M eşzamanlı kullanıcı × 10K/bağlantı ≈ 10GB",
+      "note": "Teoride tek kutuya sığar ama SPOF nedeniyle kabul edilemez; 10K dile bağlı kaba bir rakam."
+    },
+    {
+      "label": "Günlük mesaj hacmi örneği",
+      "value": "60 milyar mesaj/gün (iki büyük mesajlaşma uygulaması)",
+      "note": "Sohbet verisinin ne kadar devasa olduğunu gösterir."
+    },
+    {
+      "label": "Okuma:yazma oranı",
+      "value": "≈ 1:1 (birebir sohbet)",
+      "note": "Okuma ağırlıklı sistemlerden farklı; yazma da en az okuma kadar önemli."
+    },
+    {
+      "label": "WebSocket portları",
+      "value": "80 / 443",
+      "note": "HTTP/HTTPS ile aynı portlar; firewall'dan genellikle geçer."
+    },
+    {
+      "label": "Heartbeat aralığı",
+      "value": "5 saniye",
+      "note": "Bölümün örneğindeki sinyal sıklığı."
+    },
+    {
+      "label": "Offline eşiği",
+      "value": "x = 30 saniye (keyfi örnek)",
+      "note": "Bu sürede heartbeat gelmezse kullanıcı offline sayılır."
+    },
+    {
+      "label": "Inbox modeli grup sınırı örneği",
+      "value": "500 üye",
+      "note": "Benzer kopya/fanout yaklaşımını kullanan bir uygulamanın grup sınırı."
+    },
+    {
+      "label": "Büyük grup fanout maliyeti",
+      "value": "100.000 üye → her durum değişikliği 100.000 olay",
+      "note": "Pub/sub fanout'un büyük gruplarda neden darboğaz olduğunu gösterir."
+    },
+    {
+      "label": "Örnek cur_max_message_id",
+      "value": "telefon = 653, laptop = 842",
+      "note": "Her cihaz bağımsız ilerler ve eksiklerini kendi değerinden sonrasıyla çeker."
+    },
+    {
+      "label": "Global ID boyutu",
+      "value": "64-bit (Snowflake)",
+      "note": "Global sıra numarası seçeneği; local sequence daha kolay alternatif."
+    }
+  ],
+  "tradeoffs": [
+    {
+      "topic": "Sunucudan istemciye mesaj itme tekniği",
+      "options": [
+        {
+          "name": "Polling",
+          "pros": [
+            "Çok basit",
+            "Sadece klasik HTTP"
+          ],
+          "cons": [
+            "Çoğu istek boş döner → kaynak israfı",
+            "Sıklığa bağlı gecikme/maliyet"
+          ]
+        },
+        {
+          "name": "Long polling",
+          "pros": [
+            "Mesaj gelince hemen döner",
+            "Polling'den daha az boş istek"
+          ],
+          "cons": [
+            "Stateless sunucularda gönderen/alıcı farklı sunucuya düşebilir (round robin)",
+            "Sunucu istemcinin koptuğunu anlayamaz",
+            "Az konuşan kullanıcıda bile timeout sonrası tekrar bağlanma"
+          ]
+        },
+        {
+          "name": "WebSocket",
+          "pros": [
+            "Çift yönlü, kalıcı",
+            "Sunucu istediği an itebilir",
+            "80/443 → firewall dostu",
+            "Gönderme ve almada tek protokol → basit tasarım"
+          ],
+          "cons": [
+            "Kalıcı bağlantılar → sunucu tarafında dikkatli bağlantı yönetimi",
+            "Chat servisi stateful olur"
+          ]
+        }
+      ],
+      "verdict": "Gerçek zamanlı mesajlaşma için WebSocket ana protokol; kayıt/giriş/profil gibi diğer her şey klasik HTTP request/response ile kalabilir."
+    },
+    {
+      "topic": "Sohbet geçmişi depolaması",
+      "options": [
+        {
+          "name": "İlişkisel veritabanı",
+          "pros": [
+            "Sağlam ve güvenilir",
+            "Profil, ayar, arkadaş listesi gibi genel veriler için ideal"
+          ],
+          "cons": [
+            "Long tail'i iyi idare edemez",
+            "İndeks büyüdükçe rastgele erişim pahalı"
+          ]
+        },
+        {
+          "name": "Key-value store",
+          "pros": [
+            "Kolay yatay ölçekleme",
+            "Çok düşük gecikme",
+            "Büyük sohbet uygulamalarında kanıtlanmış (HBase, Cassandra)"
+          ],
+          "cons": [
+            "auto_increment gibi özellikler genelde yok → ID üretimini ayrıca çözmek gerek"
+          ]
+        }
+      ],
+      "verdict": "Genel veriler ilişkisel DB'de (replikasyon + sharding), devasa ve sürekli büyüyen sohbet geçmişi KV store'da."
+    },
+    {
+      "topic": "message_id üretimi",
+      "options": [
+        {
+          "name": "auto_increment",
+          "pros": [
+            "Basit, eşsiz ve sıralı"
+          ],
+          "cons": [
+            "NoSQL veritabanları genelde desteklemez"
+          ]
+        },
+        {
+          "name": "Global 64-bit sıra üretici (Snowflake)",
+          "pros": [
+            "Sistem genelinde eşsiz ve zamanla sıralı"
+          ],
+          "cons": [
+            "Uygulaması local yaklaşıma göre daha zor"
+          ]
+        },
+        {
+          "name": "Local sequence number",
+          "pros": [
+            "Uygulaması daha kolay",
+            "Sıra kanal içinde korunur ve bu yeterli"
+          ],
+          "cons": [
+            "ID'ler yalnızca kanal/grup içinde eşsiz"
+          ]
+        }
+      ],
+      "verdict": "Mesaj sırasının yalnızca kanal içinde korunması yeterli olduğundan local sequence pratik ve kolay; global sıralama gerekiyorsa Snowflake."
+    },
+    {
+      "topic": "Grup mesajı dağıtımı: her üyeye kopya (inbox modeli)",
+      "options": [
+        {
+          "name": "Küçük grupta üye başına inbox kopyası",
+          "pros": [
+            "İstemci sadece kendi inbox'una bakar → basit sync",
+            "Küçük grupta kopya maliyeti düşük"
+          ],
+          "cons": [
+            "Üye sayısıyla depolama ve yazma doğrusal artar"
+          ]
+        },
+        {
+          "name": "Çok büyük gruplar",
+          "pros": [
+            "—"
+          ],
+          "cons": [
+            "Her üyeye kopya saklamak kabul edilemez"
+          ]
+        }
+      ],
+      "verdict": "100 kişilik (hatta 500'e kadar) gruplarda inbox kopya modeli uygun; çok büyük gruplar için başka bir yaklaşım gerekir."
+    },
+    {
+      "topic": "Bağlantı kopmasında çevrimiçi durumu",
+      "options": [
+        {
+          "name": "Saf yaklaşım (kopunca offline, bağlanınca online)",
+          "pros": [
+            "Basit"
+          ],
+          "cons": [
+            "Tünel gibi kısa kopmalarda gösterge sürekli değişir → kötü UX",
+            "Gereksiz durum olayları"
+          ]
+        },
+        {
+          "name": "Heartbeat (x saniye eşiği)",
+          "pros": [
+            "Kısa kopmalar yutulur",
+            "Gösterge stabil"
+          ],
+          "cons": [
+            "Gerçek kopuş x saniye geç fark edilir",
+            "Periyodik heartbeat trafiği"
+          ]
+        }
+      ],
+      "verdict": "Heartbeat; x değeri kısa kopmaları yutacak kadar uzun, gerçek kopuşu makul sürede yakalayacak kadar kısa seçilir (örnekte 5 sn aralık, x = 30 sn)."
+    },
+    {
+      "topic": "Çevrimiçi durumunu yayma",
+      "options": [
+        {
+          "name": "Pub/sub fanout (her arkadaş çifti için kanal)",
+          "pros": [
+            "Arkadaşlar değişikliği anında alır",
+            "Küçük gruplar için etkili"
+          ],
+          "cons": [
+            "Büyük grupta her değişiklik N olay (100.000 üye → 100.000 olay)"
+          ]
+        },
+        {
+          "name": "İhtiyaç anında çekme (gruba girişte / elle yenilemede)",
+          "pros": [
+            "Büyük gruplarda darboğazı çözer"
+          ],
+          "cons": [
+            "Durum anlık değil, istenince güncellenir"
+          ]
+        }
+      ],
+      "verdict": "Küçük arkadaş listeleri için pub/sub fanout; çok büyük gruplarda durumu yalnızca gerektiğinde çek."
+    },
+    {
+      "topic": "Tek sunucu mu, dağıtık mı?",
+      "options": [
+        {
+          "name": "Her şey tek sunucuda",
+          "pros": [
+            "Basit başlangıç",
+            "Teoride 1M bağlantı ≈ 10GB bellekle sığar"
+          ],
+          "cons": [
+            "Single point of failure",
+            "Mülakatta büyük kırmızı bayrak"
+          ]
+        },
+        {
+          "name": "Dağıtık servisler",
+          "pros": [
+            "Dayanıklılık ve ölçeklenebilirlik"
+          ],
+          "cons": [
+            "Daha karmaşık koordinasyon (service discovery vb.)"
+          ]
+        }
+      ],
+      "verdict": "Tek sunucuyla başlamak olur, ama bunun sadece başlangıç noktası olduğunu açıkça söyle ve dağıtık mimariye ilerle."
+    }
+  ],
+  "simulation": {
+    "title": "Fısıltı Kontrol Odası: Tek Mesaj Bile Kaybolmasın",
+    "goal": "3 aşamalı görev. Aşama 1 (Protokol Arenası): Polling, long polling ve WebSocket'i aynı trafikte yarıştırıp ortalama teslim gecikmesi < 200 ms ve boş istek oranı < %10 sağlayan protokolü seç (doğru: WebSocket). Aşama 2 (Mesaj Şehri): 180 saniyelik vardiyada mesaj teslim oranı %100 (çevrimdışılara push dahil), kanal içi sıra ihlali 0 ve çevrimiçi göstergesi titreme sayısı ≤ 3 ile bitir. Aşama 3 (Kalabalık Grup): 100.000 üyeli bir grupta fanout olaylarını saniyede 1.000'in altına indir. Yıldızlar: 1 yıldız = Aşama 2 hedeflerinin hepsi, 2 yıldız = + sunucu çökmesini 10 sn içinde toparlama, 3 yıldız = + Aşama 3.",
+    "mechanic": "AŞAMA 1 — Protokol Arenası: Üç şerit yan yana; her şeritte bir alıcı telefon ve bir sunucu. Üstteki 'mesaj üretici' rastgele aralıklarla (ortalama 1 mesaj/4 sn) alıcıya mesaj üretir. Şerit 1 polling (aralık slider'ı 0,5–10 sn), şerit 2 long polling (timeout slider'ı 5–60 sn), şerit 3 WebSocket. Canlı göstergeler: ortalama teslim gecikmesi, toplam istek, boş istek oranı. Long polling şeridinde 'Load balancer: round robin, 3 sunucu' anahtarı açılınca bazı mesajlar yanlış sunucuya düşüp turuncu 'kayıp/bekliyor' ikonuyla takılır; 'İstemci koptu' butonu WebSocket dışındaki şeritlerde sunucunun bunu fark edemediğini gösterir (sunucu boş yere bekler). Oyuncu sonunda 'Ana protokol' kartını bir şeride sürükler. AŞAMA 2 — Mesaj Şehri (2D canvas, isteğe bağlı 3D): Sol üstte 'Load balancer → API servers → Service discovery', ortada 3 chat sunucusu ve 1 presence sunucusu, altta ID generator, message sync queue şeridi, KV store ve PN servers. 12 kullanıcı (bazılarının 2 cihazı var) ve 3 grup (3–8 üyeli; üst sınır 100). Oyuncunun kontrolleri: (a) Yeni giriş yapan kullanıcıyı bir chat sunucusuna sürükleyerek bağla ya da 'Service discovery otomatik' anahtarını aç (sunucu kapasite çubukları; %90 üstü kırmızı, aşırı yük gecikmeyi 3 katına çıkarır). (b) message_id stratejisi seçimi: 'created_at', 'Global Snowflake', 'Local sequence'; created_at seçilirse aynı milisaniyede gelen mesajlar rastgele sıralanır ve sıra ihlali sayacı artar. (c) Heartbeat paneli: heartbeat aralığı (1–15 sn, varsayılan 5) ve offline eşiği x (5–120 sn, varsayılan 30) slider'ları; 'Saf mod' anahtarı (heartbeat yok, kopunca offline). (d) Olaylar: 'Tünel' (bir kullanıcının bağlantısı 3–20 sn kopar), 'Uygulamayı kapat' (kullanıcı offline olur), 'Logout', 'Chat sunucusu çöktü'. Her tick'te (100 ms) mesajlar akışa göre hareket eder: gönderici → kendi chat sunucusu → ID generator → message sync queue → KV store; ardından alıcı online ise alıcının chat sunucusu → cihaz(lar), offline ise PN servers. Grup mesajı chat sunucusunda üye sayısı−1 kopyaya bölünüp her üyenin inbox şeridine gider. Çoklu cihaz: offline'dan dönen cihaz 'Sync' animasyonuyla KV store'dan cur_max_message_id'den büyük ve recipient=kendisi olan mesajları çeker. Başarısızlık görünümü: teslim edilemeyen mesaj kırmızı zarf olarak yere düşer; sıra ihlali alıcı ekranında sarı çapraz okla gösterilir; göstergenin her gereksiz online↔offline değişimi arkadaş avatarlarında titreme efekti ve 'titreme' sayacı. 'Chat sunucusu çöktü' olayında o sunucunun bağlantıları kopar; service discovery açık değilse kullanıcılar asılı kalır; açıksa yeni sunucuya bağlanırlar ve kuyruktaki mesajlar retry ile yeniden gönderilir. AŞAMA 3 — Kalabalık Grup: Üye sayısı slider'ı (100 → 100.000) ve 'durum değişikliği/sn' göstergesi; 'Fanout modu' (her arkadaş çifti kanalına publish) ile 'Lazy fetch modu' (gruba giriş/elle yenileme) arasında anahtar. Olay/sn sayacı eşiği aşarsa presence sunucusu kırmızıya döner. Puan: teslim edilen her mesaj +10, push ile duyurulan offline mesaj +5, sıra ihlali −50, kayıp mesaj −100, titreme −20, gereksiz boş istek −1.",
+    "params": "tick = 100 ms; kullanıcı sayısı = 12; cihazlı kullanıcı oranı = %40 (2 cihaz); grup sayısı = 3, grup boyutu 3–8 (max 100); mesaj üretim hızı = kullanıcı başına ortalama 1 mesaj / 6 sn; chat sunucusu kapasitesi = 8 bağlantı (oyun ölçeği); heartbeat aralığı = 5 sn; offline eşiği x = 30 sn; tünel kopma süresi = 3–20 sn; polling aralığı varsayılan 2 sn; long polling timeout varsayılan 30 sn; ağ gecikmesi her hop için 20 ms; vardiya süresi = 180 sn; Aşama 3 durum değişim hızı = grup başına saniyede 0,01 × üye sayısı; fanout eşiği = 1.000 olay/sn.",
+    "logic": "PROTOKOLLER: polling: her T_poll'da istek; mesaj kuyruktaysa döner, değilse empty++ ; gecikme ≈ beklemedeki süre (ortalama T_poll/2). long polling: istek sunucuda bekler; mesaj gelince hemen yanıt + istemci anında yeni istek açar; timeout dolarsa boş yanıt (empty++) + yeni istek; round robin açıkken mesaj LB tarafından sırayla bir sunucuya düşer ve yalnızca alıcının bekleyen isteği o sunucudaysa teslim olur, değilse bekler (stateless servers paylaşımsız). İstemci koptuğunda polling/long polling sunucusu bunu bilmez (connected flag sunucuda güncellenmez). websocket: bağlantı = HTTP handshake + upgrade; sonra server.push(msg) anında; boş istek yok.\nSERVICE DISCOVERY: login → LB → API → auth OK → server = argmin(load) arasından (opsiyonel bölge eşleşmesi) seç; return server.host; client.connect_ws(server).\n1-1 MESAJ: on send(msg from A to B): s1 = server(A); msg.id = idgen.next(channel(A,B)); queue.push(msg); kv.put(msg); if presence(B)=='online': for dev in devices(B): server(dev).push(dev, msg); else pn.notify(B).\nID STRATEJİLERİ: local: idgen.next(ch) = ++counter[ch]; snowflake: (ts<<22)|(dc<<17)|(machine<<12)|seq (Bölüm 7 düzeni); created_at: id = now_ms (aynı ms'de çakışma → sıra rastgele → ihlal).\nGRUP: on send(msg, group G): id = ++counter[G]; kv.put(G, id, msg); for m in G.members if m != sender: inbox[m].push(copy(msg)); storage_copies += |G|-1.\nÇOKLU CİHAZ: device.sync(): new = kv.scan(recipient == device.user AND id > device.cur_max); deliver(new sorted by id); device.cur_max = max(device.cur_max, max(new.id)).\nPRESENCE: on ws_connect: kv[user] = {status:'online', last_active_at: now}; on logout (API→presence): kv[user].status='offline'; heartbeat: client sends every H sec while connected; presence: last_hb[user]=now; her saniye: if now - last_hb[user] > x: set offline (bir kez); if heartbeat gelirse ve status offline ise online yap. Saf mod: on disconnect → offline, on reconnect → online. flicker sayacı: arkadaşa giden her status_change olayı ki toplam kopma süresi < x olan bir kopmadan kaynaklanıyor.\nFANOUT: on status_change(A): mode fanout → for f in friends(A): publish(channel(A,f)) → events += |friends(A)|; mode lazy → events += 0; kullanıcı gruba girdiğinde / refresh'te: events += 1 (toplu sorgu).\nÇÖKME: on server_crash(s): for c in s.connections: c.state='disconnected'; if discovery: reconnect(c, discovery.pick()) after 1–3 sn; pending = queue.unacked(s) → retry.\nKAZANMA: delivered == produced (offline olanlar push ile sayılır) AND order_violations == 0 AND flicker <= 3.",
+    "teaches": [
+      "polling",
+      "long-polling",
+      "websocket",
+      "service-discovery",
+      "stateful-chat-service",
+      "one-on-one-flow",
+      "message-id-generation",
+      "multi-device-sync",
+      "small-group-flow",
+      "presence-login-logout",
+      "heartbeat",
+      "presence-fanout",
+      "chat-wrapup",
+      "push-notification-integration"
+    ],
+    "three_d": "Opsiyonel 3D 'Mesaj Şehri': zeminde üç mor kule (chat servers) ve bir mavi kule (presence), aralarında yerden akan bir 'message sync queue' taşıma bandı; bandın sonunda büyük silindirik KV store ambarı. Kullanıcılar şehrin kenarında küçük evler; her ev ile bağlı olduğu kule arasında parlayan ışık halatı (WebSocket). Mesajlar halat üzerinde kayan ışık zarfları; offline evlere PN kulesinden bir drone bildirim taşır. Heartbeat, halat üzerinden 5 sn'de bir kuleye giden küçük kalp atışı nabzı olarak görünür; kopmada halat söner ve evin üstünde 30'dan geriye sayan holografik sayaç belirir. Kamera: orbit kontrol, bir mesaja tıklayınca onu takip eden 'mesaj kamerası'."
+  },
+  "mini_interactions": [
+    {
+      "concept": "websocket",
+      "type": "sort-into-buckets",
+      "spec": "Özellik kartlarını üç kovaya (Polling / Long polling / WebSocket) dağıt. Doğru eşleşmeler: 'İstemci periyodik olarak sorar, cevap çoğunlukla boş' → Polling; 'Mesaj gelene ya da timeout'a kadar bağlantı açık kalır' → Long polling; 'Round robin LB'de gönderen ve alıcı farklı sunuculara düşebilir' → Long polling; 'Sunucu istemcinin koptuğunu iyi anlayamaz' → Long polling; 'HTTP handshake ile upgrade edilir' → WebSocket; 'Çift yönlü ve kalıcı' → WebSocket; '80/443 portlarını kullandığı için firewall'dan genellikle geçer' → WebSocket; 'Sunucu kaynakları çoğunlukla hayır cevabına harcanır' → Polling."
+    },
+    {
+      "concept": "one-on-one-flow",
+      "type": "drag-order",
+      "spec": "Karışık adımları doğru sıraya diz. Doğru sıra: 1) User A mesajı Chat server 1'e gönderir → 2) Chat server 1 ID generator'dan message ID alır → 3) Chat server 1 mesajı message sync queue'ya gönderir → 4) Mesaj KV store'a yazılır → 5) B online ise mesaj Chat server 2'ye iletilir (offline ise PN servers push gönderir) → 6) Chat server 2 mesajı WebSocket ile User B'ye teslim eder. Bonus soru: B offline iken 5. adımda hangi bileşen devreye girer? Cevap: PN (push notification) servers."
+    },
+    {
+      "concept": "multi-device-sync",
+      "type": "calculator",
+      "spec": "Senaryo: KV store'da User A'ya (recipient_id = A) ait mesaj ID'leri: 640, 653, 700, 842, 850, 901; ayrıca recipient_id = B olan 860 numaralı mesaj var. Telefon cur_max_message_id = 653, laptop = 842. Öğrenci her cihazın çekeceği mesajları seçer. Doğru cevap: Telefon → 700, 842, 850, 901 (yeni cur_max = 901); Laptop → 850, 901 (yeni cur_max = 901). 860 hiçbirine gelmez çünkü alıcı B. Yanlış seçimde ipucu: 'İki koşulu birlikte kontrol et: alıcı ben miyim ve ID benim ayracımdan büyük mü?'"
+    },
+    {
+      "concept": "heartbeat",
+      "type": "slider",
+      "spec": "Zaman çizelgesi: kullanıcı 0–15 sn bağlı ve 0, 5, 10, 15. saniyelerde heartbeat yollar; 15–23 sn tünelde (kopuk); 23. saniyede yeniden bağlanır ve 23, 28, 33, 38. saniyelerde heartbeat yollar; 40. saniyeden sonra tamamen kopar. Kural: son heartbeat'ten bu yana geçen süre x'i AŞARSA (> x) kullanıcı offline olur; aynı anda yeni bir heartbeat gelirse önce heartbeat işlenir. Slider ile x (5–60 sn, tam sayı) seçilir, gösterge çizelgesi canlı çizilir. Doğru gözlemler: tüneldeki heartbeat boşluğu 15→23 = 8 sn olduğundan x ≥ 8 ise gösterge hiç değişmez; x < 8 ise (ör. x = 5) 15 + x saniyesini geçer geçmez (≈20. sn) offline olur, 23'te online'a döner (titreme). Gerçek kopuşta son heartbeat 38. saniyede alındığı için offline geçişi 38 + x saniyesinden hemen sonra olur (x = 30 → 68. saniyeden sonra). 'Saf mod' açılınca gösterge 15'te offline, 23'te online, 40'ta offline olur (tünel kaynaklı 2 gereksiz değişim). Soru: Bu senaryoda titremeyi önleyen en küçük tam sayı x kaçtır? Doğru cevap: 8 sn. Ek soru: x = 30 iken kullanıcı hangi saniyeden sonra offline görünür? Doğru cevap: 68."
+    },
+    {
+      "concept": "presence-fanout",
+      "type": "calculator",
+      "spec": "Girdi: kullanıcının arkadaş/grup üye sayısı N ve saatteki durum değişikliği sayısı S. Fanout modunda olay sayısı = N × S. Örnek 1: N = 3 (B, C, D), S = 1 → 3 olay (kanallar A-B, A-C, A-D). Örnek 2: N = 100.000, S = 1 → 100.000 olay. Öğrenci 'Lazy fetch' anahtarını açınca olay sayısı 0'a düşer ve yalnızca gruba giren/elle yenileyen kullanıcı başına 1 sorgu sayılır. Soru: 100.000 üyeli grupta bölümün önerdiği çözüm nedir? Doğru: durumu yalnızca gruba girişte veya arkadaş listesi elle yenilendiğinde çekmek."
+    },
+    {
+      "concept": "group-message-table",
+      "type": "toggle",
+      "spec": "İki tablo şeması gösterilir; öğrenci her alan için 'PK parçası mı?' ve 'partition key mi?' anahtarlarını açıp kapatır. Doğru cevap — message (1-1): message_id = PK; message_from, message_to, content, created_at = PK değil. group_message: channel_id = PK parçası + partition key; message_id = PK parçası; user_id, content, created_at = PK değil. Ek soru: Neden created_at sıralama için kullanılmaz? Doğru: iki mesaj aynı anda oluşturulabilir."
+    }
+  ],
+  "quiz": [
+    {
+      "q": "Mülakatçı 'Bir sohbet sistemi tasarla' dedi. Bölüme göre ilk netleştirmen gereken en kritik konu hangisi?",
+      "options": [
+        "Hangi programlama dilinin kullanılacağı",
+        "Birebir sohbet mi yoksa grup sohbeti odaklı mı bir uygulama istendiği",
+        "Mesajların hangi renkte gösterileceği",
+        "Hangi bulut sağlayıcısının seçileceği"
+      ],
+      "answer": 1,
+      "explain": "Bölüm, sohbet uygulamalarının türlerinin (birebir, ofis grup sohbeti, oyun sesli sohbeti) tasarımı kökten değiştirdiğini ve en azından 1-1 mi grup mu olduğunun netleştirilmesi gerektiğini vurgular. Bulut sağlayıcısı gibi detaylar kapsamı belirlemez."
+    },
+    {
+      "q": "Long polling'in bölümde sayılan zaaflarından biri DEĞİLDİR?",
+      "options": [
+        "Gönderen ve alıcı farklı stateless sunuculara bağlı olabilir",
+        "Sunucu istemcinin koptuğunu anlamanın iyi bir yoluna sahip değildir",
+        "Az yazışan kullanıcı için bile timeout sonrası periyodik bağlantılar açılır",
+        "80/443 portlarını kullanamadığı için firewall'a takılır"
+      ],
+      "answer": 3,
+      "explain": "Bölümde long polling'in üç zaafı sayılır: farklı sunucuya düşme (round robin), kopmayı anlayamama ve verimsizlik. Port/firewall konusu WebSocket'in avantajı olarak geçer; long polling'in zaafı olarak anılmaz."
+    },
+    {
+      "q": "WebSocket bağlantısı nasıl kurulur?",
+      "options": [
+        "Sunucu, istemciye kendiliğinden TCP bağlantısı açar",
+        "İstemci bir HTTP bağlantısı başlatır ve tanımlı bir handshake ile WebSocket'e upgrade edilir",
+        "İstemci UDP üzerinden özel bir portu dinler",
+        "Load balancer iki istemciyi birbirine doğrudan bağlar"
+      ],
+      "answer": 1,
+      "explain": "WebSocket'i istemci başlatır; bağlantı HTTP olarak başlar ve handshake ile upgrade edilir. Sonrasında kalıcı ve çift yönlüdür. Sunucunun kendiliğinden bağlantı açması HTTP'nin zaten çözemediği sorundur."
+    },
+    {
+      "q": "1 milyon eşzamanlı kullanıcı ve bağlantı başına yaklaşık 10K bellek varsayımıyla tüm bağlantılar için gereken bellek yaklaşık ne kadardır ve tek sunucu tasarımının asıl sorunu nedir?",
+      "options": [
+        "~1GB; sorun CPU yetersizliği",
+        "~100GB; sorun disk alanı",
+        "~10GB; sorun single point of failure",
+        "~10TB; sorun ağ bant genişliği"
+      ],
+      "answer": 2,
+      "explain": "1.000.000 × 10K ≈ 10GB; bu teoride tek kutuya sığar. Ama bölüme göre tek sunucu tasarımı kırmızı bayraktır ve en büyük sebep SPOF'tur. Bellek değil, dayanıklılık asıl problemdir."
+    },
+    {
+      "q": "Sohbet geçmişi için bölüm neden key-value store öneriyor?",
+      "options": [
+        "Kolay yatay ölçekleme, çok düşük gecikme sağlar; ilişkisel DB'de büyük indekslerle rastgele erişim pahalılaşır",
+        "KV store'lar JOIN işlemlerinde çok güçlüdür",
+        "KV store'lar otomatik olarak uçtan uca şifreleme yapar",
+        "KV store'lar auto_increment'i her zaman destekler"
+      ],
+      "answer": 0,
+      "explain": "Gerekçeler: yatay ölçekleme kolaylığı, düşük gecikme, ilişkisel DB'nin long tail'i iyi idare edememesi ve sahada kanıtlanmış olması. Aksine NoSQL genelde auto_increment sunmaz; bu yüzden ID üretimi ayrıca tartışılır."
+    },
+    {
+      "q": "Grup sohbeti mesaj tablosunda partition key neden channel_id seçilir?",
+      "options": [
+        "Çünkü channel_id her mesajda benzersizdir",
+        "Çünkü created_at güvenilmezdir",
+        "Çünkü user_id gizli tutulmalıdır",
+        "Çünkü grup sohbetindeki tüm sorgular tek bir kanal içinde çalışır"
+      ],
+      "answer": 3,
+      "explain": "Composite primary key (channel_id, message_id) iken partition key channel_id'dir, çünkü grup sorguları her zaman bir kanal içinde yapılır. channel_id mesaj başına benzersiz değildir; benzersizliği message_id ile birlikte sağlar."
+    },
+    {
+      "q": "Ekibin veritabanı NoSQL ve sadece kanal içi mesaj sırasını korumak istiyor. Uygulaması en kolay message_id yaklaşımı hangisi?",
+      "options": [
+        "MySQL auto_increment",
+        "created_at zaman damgası",
+        "Local sequence number generator (kanal içinde eşsiz ID)",
+        "Rastgele UUID"
+      ],
+      "answer": 2,
+      "explain": "Bölüme göre sıranın birebir ya da grup kanalı içinde korunması yeterlidir; local sequence bu yüzden işe yarar ve global ID'den kolaydır. auto_increment NoSQL'de genelde yoktur, created_at ise aynı anda gelen mesajlarda sırayı belirleyemez."
+    },
+    {
+      "q": "Birebir mesaj akışında B çevrimdışıysa ne olur?",
+      "options": [
+        "Mesaj KV store'a yazılır ve PN sunucuları B'ye push notification gönderir",
+        "Mesaj hiç saklanmaz, A'ya hata döner",
+        "Chat server 1 mesajı B'nin telefonuna doğrudan SMS olarak yollar",
+        "Mesaj sadece A'nın cihazında bekletilir"
+      ],
+      "answer": 0,
+      "explain": "Akışta mesaj önce ID alır, sync queue'ya girer ve KV store'a yazılır; B offline ise 5b adımında push notification sunucuları devreye girer. B çevrimiçi olunca geçmişini KV store'dan görür."
+    },
+    {
+      "q": "A'nın telefonunda cur_max_message_id = 653, laptop'unda 842. KV store'da A'ya gelen 700 ve 850 numaralı mesajlar var. Hangisi doğru?",
+      "options": [
+        "Telefon sadece 850'yi, laptop 700 ve 850'yi çeker",
+        "Telefon 700 ve 850'yi, laptop sadece 850'yi çeker",
+        "İki cihaz da sadece 850'yi çeker",
+        "İki cihaz da hiçbir şey çekmez, çünkü aynı sunucuya bağlılar"
+      ],
+      "answer": 1,
+      "explain": "Yeni mesaj koşulu: alıcı giriş yapan kullanıcı olmalı ve message_id cihazın cur_max_message_id'sinden büyük olmalı. 700 > 653 ve 850 > 653 → telefon ikisini de çeker; laptop için yalnız 850 > 842."
+    },
+    {
+      "q": "Küçük grup akışında mesajın her üyenin message sync queue'suna kopyalanmasının bölümde sayılan avantajı nedir?",
+      "options": [
+        "Çok büyük gruplarda bile depolamayı azaltır",
+        "Mesajların uçtan uca şifrelenmesini sağlar",
+        "message_id ihtiyacını ortadan kaldırır",
+        "Her istemci yeni mesajlar için yalnızca kendi inbox'unu kontrol eder ve küçük grupta kopya maliyeti düşüktür"
+      ],
+      "answer": 3,
+      "explain": "Inbox modeli sync'i basitleştirir ve küçük gruplarda ucuzdur. Ama bölüm açıkça, çok kalabalık gruplarda her üyeye kopya saklamanın kabul edilemez olduğunu söyler — yani büyük gruplarda depolamayı azaltmaz, artırır."
+    },
+    {
+      "q": "Kullanıcı tünelden geçerken bağlantısı sık sık kopup geliyor ve arkadaşları onun yeşil noktasının sürekli yanıp söndüğünü görüyor. Bölümün çözümü nedir?",
+      "options": [
+        "Heartbeat: istemci periyodik sinyal yollar, x saniye içinde sinyal gelmezse offline sayılır",
+        "Her kopmada kullanıcıyı anında offline yapmak",
+        "Çevrimiçi göstergesini tamamen kaldırmak",
+        "Long polling'e geri dönmek"
+      ],
+      "answer": 0,
+      "explain": "Saf yaklaşım (kopunca offline) tam da bu titremeye yol açar. Heartbeat ile kısa kopmalar yutulur; örnekte 5 sn'de bir sinyal, x = 30 sn içinde gelmezse offline. Long polling kopmayı anlamada daha da kötüdür."
+    },
+    {
+      "q": "Pub/sub ile durum yaymada 100.000 üyeli bir grupta bir kullanıcının tek durum değişikliği kaç olay üretir ve önerilen çözüm nedir?",
+      "options": [
+        "1 olay; çözüm gerekmez",
+        "500 olay; grubu 500'e bölmek",
+        "100.000 olay; durumu yalnızca gruba girişte veya listeyi elle yenilerken çekmek",
+        "100.000 olay; heartbeat aralığını 1 saniyeye indirmek"
+      ],
+      "answer": 2,
+      "explain": "Her üye için bir olay → 100.000 olay. Bölümün önerisi, çevrimiçi durumunu yalnızca kullanıcı gruba girdiğinde veya arkadaş listesini elle yenilediğinde çekmektir. Heartbeat sıklığını artırmak sorunu büyütür."
+    }
+  ],
+  "interview_tips": [
+    "Step 1'de mutlaka türü netleştir: 1-1 mi, grup mu, ikisi de mi? Ölçek (50M DAU), grup limiti (100), mesaj boyutu (<100.000 karakter), şifreleme (şimdilik yok) ve saklama süresi (sonsuz) gibi soruları sor.",
+    "Protokol tartışmasında polling → long polling → WebSocket evrimini gerekçeleriyle anlat; gönderen tarafında HTTP'nin de makul olduğunu ama WebSocket'i iki yönde kullanmanın tasarımı sadeleştirdiğini belirt.",
+    "Her şeyin WebSocket olması gerekmediğini söyle: login, signup, profil gibi işler HTTP üzerinden stateless API servislerinde kalabilir.",
+    "Tek sunucuyla başlayabilirsin ama bunun başlangıç noktası olduğunu açıkça söyle; 1M × 10K ≈ 10GB hesabını gösterip SPOF'u vurgula.",
+    "Depolama kararını veri türleri ve okuma/yazma desenleriyle gerekçelendir: genel veri ilişkisel DB'de, sohbet geçmişi KV store'da (yatay ölçek, düşük gecikme, long tail).",
+    "message_id'nin iki şartını (eşsiz + zamanla sıralanabilir) söyle; created_at'in neden yetmediğini ve local sequence ile global Snowflake arasındaki farkı tartış.",
+    "Deep dive için bölümün önerdiği üç alan: service discovery, mesaj akışları (1-1, çoklu cihaz, grup) ve çevrimiçi göstergesi.",
+    "Presence'ta saf 'kopunca offline' yaklaşımının titreme sorununu ve heartbeat çözümünü anlat; büyük gruplarda fanout maliyetine (100.000 olay) dikkat çek.",
+    "Wrap-up'ta: medya desteği (sıkıştırma, bulut depolama, thumbnail), uçtan uca şifreleme, istemci tarafı önbellek, coğrafi dağıtık önbellekle yükleme süresi ve hata yönetimi (chat sunucusu çökünce Zookeeper ile yeni sunucu; retry + queueing ile mesaj yeniden gönderimi).",
+    "Sık tuzak: grup sohbeti için inbox kopya modelini çok büyük gruplara da uygulamak; bölüm bunun yalnızca küçük gruplar için uygun olduğunu söyler."
+  ],
+  "glossary": [
+    {
+      "term": "Polling",
+      "tr": "İstemcinin belirli aralıklarla sunucuya yeni veri olup olmadığını sorması."
+    },
+    {
+      "term": "Long polling",
+      "tr": "Sunucunun isteği yeni mesaj gelene veya zaman aşımına kadar açık tuttuğu yoklama tekniği."
+    },
+    {
+      "term": "WebSocket",
+      "tr": "HTTP'den upgrade edilen, kalıcı ve çift yönlü istemci-sunucu bağlantısı."
+    },
+    {
+      "term": "Keep-alive",
+      "tr": "HTTP bağlantısını açık tutarak her istekte yeni TCP handshake yapılmasını önleyen header."
+    },
+    {
+      "term": "Handshake",
+      "tr": "Bağlantı kurulurken taraflar arasında yapılan karşılıklı el sıkışma adımları."
+    },
+    {
+      "term": "Stateless service",
+      "tr": "İstemciye özel durum tutmayan, herhangi bir sunucunun cevaplayabileceği servis."
+    },
+    {
+      "term": "Stateful service",
+      "tr": "İstemcinin belirli bir sunucuyla kalıcı bağlantı/durum sürdürdüğü servis (burada chat service)."
+    },
+    {
+      "term": "Service discovery",
+      "tr": "İstemciye kriterlere göre en uygun sunucuyu öneren bileşen."
+    },
+    {
+      "term": "Apache Zookeeper",
+      "tr": "Sunucuları kaydedip seçmek için kullanılan popüler açık kaynak koordinasyon/servis keşfi çözümü."
+    },
+    {
+      "term": "Presence server",
+      "tr": "Kullanıcıların çevrimiçi/çevrimdışı durumunu yöneten sunucu."
+    },
+    {
+      "term": "Push notification",
+      "tr": "Uygulama kapalıyken bile kullanıcıya gönderilen bildirim."
+    },
+    {
+      "term": "Message sync queue",
+      "tr": "Mesajların alıcıya iletilmeden önce aktığı kuyruk; grup akışında alıcının inbox'u gibi davranır."
+    },
+    {
+      "term": "Inbox",
+      "tr": "Bir alıcıya gelen tüm mesajların toplandığı kişisel kuyruk."
+    },
+    {
+      "term": "Key-value store",
+      "tr": "Veriyi anahtar-değer çiftleri olarak saklayan, kolay yatay ölçeklenen NoSQL depo."
+    },
+    {
+      "term": "Long tail",
+      "tr": "Az erişilen ama toplamda çok büyük olan eski veri kuyruğu."
+    },
+    {
+      "term": "Composite primary key",
+      "tr": "Birden çok alandan oluşan birincil anahtar, ör. (channel_id, message_id)."
+    },
+    {
+      "term": "Partition key",
+      "tr": "Verinin hangi bölüme (partition) gideceğini belirleyen anahtar."
+    },
+    {
+      "term": "Local sequence number",
+      "tr": "Yalnızca bir kanal/grup içinde eşsiz olan artan sıra numarası."
+    },
+    {
+      "term": "Snowflake",
+      "tr": "Zamanla sıralanabilir global 64-bit ID üretme yaklaşımı (Bölüm 7)."
+    },
+    {
+      "term": "cur_max_message_id",
+      "tr": "Bir cihazın aldığı en son mesajın ID'si; eşitlemede referans noktası."
+    },
+    {
+      "term": "Heartbeat",
+      "tr": "İstemcinin hayatta olduğunu göstermek için periyodik gönderdiği sinyal."
+    },
+    {
+      "term": "last_active_at",
+      "tr": "Kullanıcının en son aktif olduğu zaman damgası."
+    },
+    {
+      "term": "Publish-subscribe (pub/sub)",
+      "tr": "Yayıncının bir kanala olay gönderdiği, abonelerin o kanaldan aldığı mesajlaşma modeli."
+    },
+    {
+      "term": "Fanout",
+      "tr": "Bir olayın birçok alıcıya çoğaltılarak dağıtılması."
+    },
+    {
+      "term": "End-to-end encryption",
+      "tr": "Mesajı yalnızca gönderen ve alıcının okuyabildiği şifreleme."
+    },
+    {
+      "term": "Single point of failure (SPOF)",
+      "tr": "Çöktüğünde tüm sistemi durduran tek bileşen."
+    },
+    {
+      "term": "Retry",
+      "tr": "Başarısız bir işlemi (ör. mesaj gönderimi) yeniden deneme."
+    }
+  ]
+}

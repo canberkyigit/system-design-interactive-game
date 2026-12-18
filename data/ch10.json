@@ -1,0 +1,844 @@
+{
+  "id": 10,
+  "title_en": "Design A Notification System",
+  "title_tr": "Bildirim Kontrol Kulesi",
+  "tagline": "Bu leveli bitirdiğinde push, SMS ve e-posta bildirimlerini milyonlarca kullanıcıya kaybetmeden, spam'lemeden ve ölçeklenebilir şekilde ulaştıran bir bildirim sistemini mülakatta adım adım tasarlayabileceksin.",
+  "story": "Hızla büyüyen alışveriş uygulaması 'Kargocan'ın baş mimarısın. Faturalama servisi ödeme hatırlatması, lojistik servisi 'paketin yarın geliyor' SMS'i, pazarlama ekibi kampanya e-postası atmak istiyor ve hepsi aynı anda senin kapını çalıyor. Günde 16 milyon bildirimi; hiçbirini kaybetmeden, kimseyi bıktırmadan ve bir sağlayıcı çöktüğünde bütün sistemi yere sermeden yönetmen gerekiyor. Kontrol kulesine hoş geldin, komutan!",
+  "builds_on": [
+    "ch01 message-queue: Bildirim sisteminin kalbi, bileşenleri birbirinden ayıran (decouple) ve yük patlamalarında tampon görevi gören mesaj kuyruklarıdır.",
+    "ch01 horizontal-scaling / single-point-of-failure: Tek bildirim sunucusunun SPOF olması ve çözüm olarak otomatik yatay ölçeklenen sunucu filosu bu kavramlara dayanır.",
+    "ch01 cache-tier ve database: Kullanıcı bilgisi, cihaz bilgisi ve şablonlar cache'te; kullanıcı, bildirim ve ayar verisi veritabanında tutulur.",
+    "ch01 logging-metrics-monitoring: Kuyruktaki bildirim sayısı gibi metrikleri izlemek ve worker sayısını buna göre artırmak bu temele dayanır.",
+    "ch03 4 adımlı mülakat çerçevesi: Bölüm, kapsam netleştirme → yüksek seviye tasarım → derin dalış → toparlama akışını birebir izler.",
+    "ch04 rate-limiter: Hem kullanıcıyı bildirim bombardımanından korumak hem de bildirim API'lerini kötüye kullanıma karşı korumak için rate limiting kullanılır."
+  ],
+  "concepts": [
+    {
+      "id": "notification-types",
+      "name": "Notification types — Bildirim türleri (push, SMS, e-posta)",
+      "explain": "Bildirim sadece telefonda beliren push mesajından ibaret değildir. Bu bölümde üç format desteklenir: mobil push notification, SMS mesajı ve e-posta. Her biri farklı bir teslim kanalı, farklı bir üçüncü parti sağlayıcı ve farklı bir hedef adres (device token, telefon numarası, e-posta adresi) gerektirir. Push tarafı da kendi içinde iOS ve Android olarak ikiye ayrılır; çünkü her platformun kendi dağıtım servisi vardır. Tasarımın geri kalanı bu dört kanalın (iOS push, Android push, SMS, Email) ortak bir omurgayı paylaşıp kanal bazında ayrışması üzerine kurulur.",
+      "key_points": [
+        "Üç format: mobil push, SMS, e-posta",
+        "Push ikiye ayrılır: iOS (APNs) ve Android (FCM)",
+        "Her kanalın hedef adresi farklıdır: device token / telefon numarası / e-posta adresi",
+        "Bildirimler son dakika haberi, ürün güncellemesi, etkinlik, kampanya gibi önemli bilgileri iletir"
+      ],
+      "analogy": "Bir kargo şirketinin üç teslimat aracı gibi: motokurye (push) anında kapına gelir, posta (e-posta) zengin içerikli paketi getirir, SMS ise kısa bir not bırakır. Hepsi aynı depodan çıkar ama farklı yollardan gider.",
+      "visual": "Ortada tek bir 'Bildirim' zarfı; tıklanınca üç ışın halinde bölünür: telefona kayan push kartı, mesaj balonu (SMS) ve zarf ikonlu e-posta kutusu. Push ışını da kendi içinde elma ve robot simgeli iki kola ayrılır. Öğrenci bir bildirimin dört farklı kanala dönüştüğünü görmeli."
+    },
+    {
+      "id": "scope-requirements",
+      "name": "Requirements & scope — Kapsamı netleştirme",
+      "explain": "Soru bilinçli olarak belirsiz sorulur; netleştirmek adayın işidir. Bu senaryoda sistem push, SMS ve e-postayı destekler ve 'soft real-time' çalışır: bildirim olabildiğince hızlı ulaşmalı ama yük çok yüksekken küçük bir gecikme kabul edilebilir. Desteklenen cihazlar iOS, Android ve laptop/masaüstüdür. Bildirimler istemci uygulamalar tarafından tetiklenebilir ya da sunucu tarafında zamanlanabilir. Kullanıcılar opt-out olabilir ve o andan sonra bildirim almazlar. Günlük hacim 10 milyon push, 1 milyon SMS ve 5 milyon e-postadır.",
+      "key_points": [
+        "Soft real-time: mümkün olan en kısa sürede, ama yük altında hafif gecikme serbest",
+        "Cihazlar: iOS, Android, laptop/desktop",
+        "Tetikleyiciler: istemci uygulamalar veya sunucu tarafı zamanlanmış işler",
+        "Opt-out zorunlu: çıkan kullanıcıya bildirim gitmez",
+        "Hacim: günde 10M push + 1M SMS + 5M e-posta"
+      ],
+      "analogy": "Bir düğün organizasyoncusu gibi: önce kaç davetli, hangi şehir, kim kimi davet etmek istemiyor diye sorarsın; salon seçimini ancak sonra yaparsın.",
+      "visual": "Mülakat sohbeti baloncuklar halinde akar; her cevap ekranın sağındaki 'Gereksinim Panosu'na bir kart olarak yapışır (Soft RT saat ikonu, cihaz ikonları, opt-out anahtarı, hacim çubukları 10/1/5 milyon). Hacim çubuklarının oranı görsel olarak push'un baskın olduğunu göstermeli."
+    },
+    {
+      "id": "ios-push-apns",
+      "name": "iOS push via APNs — Provider, device token ve payload",
+      "explain": "iOS'ta push göndermek için üç parça gerekir: Provider, APNs ve iOS cihaz. Provider (bizim sunucumuz) bildirim isteğini oluşturup Apple Push Notification Service'e (APNs) gönderir. İstek iki temel veri taşır: cihazı benzersiz biçimde tanımlayan device token ve bildirimin içeriğini tutan JSON sözlüğü olan payload. Payload içinde tipik olarak başlık, gövde metni, aksiyon düğmesi anahtarı ve uygulama ikonundaki rozet (badge) sayısı gibi alanlar bulunur. APNs, Apple'ın sunduğu uzak bir servistir ve bildirimi cihaza yayar; iOS cihaz ise bildirimi alan son istemcidir.",
+      "key_points": [
+        "Zincir: Provider → APNs → iOS cihaz",
+        "Device token: push için benzersiz cihaz kimliği",
+        "Payload: JSON sözlüğü (ör. 'aps' altında alert başlık/gövde, badge sayısı)",
+        "APNs Apple tarafından işletilir; biz yalnızca provider'ız"
+      ],
+      "analogy": "Apartman görevlisi (APNs) gibi: sen paketi (payload) daire numarasıyla (device token) görevliye verirsin, kapıya o götürür. Daire numarası yanlışsa paket yerine ulaşmaz.",
+      "visual": "Soldaki daire 'Provider'dan bir zarf çıkar; zarfın üstünde device token etiketi, içinde açılır JSON kartı (title, body, badge). Zarf bulut şeklindeki APNs'e girer, oradan iPhone silüetine düşer ve ekranda bildirim kartı belirir; uygulama ikonunda badge sayısı artar."
+    },
+    {
+      "id": "android-fcm",
+      "name": "Android push via FCM — Firebase Cloud Messaging",
+      "explain": "Android tarafı iOS'a çok benzer bir akış izler: Provider bildirimi hazırlar, bir dağıtım servisine verir, o da cihaza ulaştırır. Fark, APNs yerine genellikle Firebase Cloud Messaging (FCM) kullanılmasıdır. Önemli bir detay: FCM her pazarda erişilebilir değildir; örneğin Çin'de kullanılamaz, bu yüzden orada Jpush, PushY gibi alternatif sağlayıcılara başvurulur. Bu durum tasarımın sağlayıcıları kolayca takıp çıkarabilecek şekilde esnek olması gerektiğini gösterir.",
+      "key_points": [
+        "Zincir: Provider → FCM → Android cihaz",
+        "FCM Çin'de kullanılamaz; Jpush, PushY gibi alternatifler var",
+        "Pazar bazlı sağlayıcı seçimi gerekebilir → genişletilebilirlik şart"
+      ],
+      "analogy": "Yurt dışına gittiğinde telefonundaki şarj adaptörünü değiştirmen gibi: cihaz aynı, ama ülkeye göre takacağın fiş farklı.",
+      "visual": "Harita üzerinde Android bildirimleri FCM ikonundan geçer; kullanıcı haritada Çin bölgesine bir cihaz sürüklediğinde FCM yolu kırmızı çarpıyla kapanır ve akış otomatik olarak 'Jpush/PushY' adaptörüne yönlenir."
+    },
+    {
+      "id": "sms-email-providers",
+      "name": "Third-party SMS & email services — Üçüncü parti SMS/e-posta sağlayıcıları",
+      "explain": "SMS için genellikle Twilio, Nexmo gibi ticari üçüncü parti servisler kullanılır. E-posta için şirketler kendi mail sunucularını kurabilir, ama çoğu Sendgrid veya Mailchimp gibi ticari servisleri tercih eder; çünkü bunlar daha yüksek teslim oranı (delivery rate) ve veri analitiği sunar. Böylece tüm kanallar için tablo şöyle olur: iOS → APNs, Android → FCM, SMS → SMS servisi, Email → e-posta servisi. Bu sağlayıcıların hepsi sistemimizin dışındadır; biz onlara istek gönderip sonuçlarını bekleriz.",
+      "key_points": [
+        "SMS: Twilio, Nexmo vb. (çoğu ticari)",
+        "E-posta: kendi sunucun mümkün ama Sendgrid/Mailchimp daha iyi teslim oranı ve analitik verir",
+        "Tüm kanallar dış servise dayanır → onların arızası bizim tasarım sorunumuzdur"
+      ],
+      "analogy": "Kendi kamyon filonu kurmak yerine anlaşmalı kargo firmalarıyla çalışmak gibi: daha hızlı başlarsın, takip raporlarını da onlar verir.",
+      "visual": "Sağda kesik çizgili bir 'Third Party Services' kutusu: bulut (APNs), alev (FCM), mesaj balonu (SMS), zarf (Email). Her birinin önünde ilgili cihaz ikonu. Kutuya yeni bir sağlayıcı kartı sürüklenip bırakılabilir, böylece genişletilebilirlik fikri sezdirilir."
+    },
+    {
+      "id": "contact-info-gathering",
+      "name": "Contact info gathering — İletişim bilgisi toplama akışı",
+      "explain": "Bildirim gönderebilmek için önce adresleri toplamak gerekir: device token, telefon numarası, e-posta. Kullanıcı uygulamayı yüklediğinde ya da ilk kez kaydolduğunda istek load balancer üzerinden API sunucularına gelir ve API sunucuları bu iletişim bilgilerini veritabanına yazar. Basitleştirilmiş şemada e-posta ve telefon numarası 'user' tablosunda, device token'lar ise ayrı bir 'device' tablosunda tutulur. Bir kullanıcının birden fazla cihazı olabilir (bire-çok ilişki); bu yüzden bir push bildirimi kullanıcının tüm cihazlarına gönderilebilir.",
+      "key_points": [
+        "Tetik: uygulama kurulumu veya ilk kayıt",
+        "Akış: Kullanıcı → Load balancer → API servers → DB",
+        "user tablosu: user_id (bigint), email (varchar), country_code (integer), phone_number (integer), created_at (timestamp)",
+        "device tablosu: id (bigint), device_token (varchar), user_id (bigint), last_logged_in_at (timestamp)",
+        "user 1 — * device: bir kullanıcıya ait tüm cihazlara push gidebilir"
+      ],
+      "analogy": "Bir kulübe üye olurken bıraktığın iletişim kartı gibi: telefon ve e-posta tek kartta, ama her anahtarın (cihazın) ayrı bir kaydı var; kulüp duyuruyu tüm anahtarlarına yollayabilir.",
+      "visual": "Telefon ve laptop ikonundan 'kurulum/kayıt' paketi çıkar → load balancer → API sunucu kümesi → DB silindiri. DB açılınca iki tablo kartı belirir; user satırından device tablosuna 1→* çizgisi uzanır ve aynı user_id'ye bağlı 3 cihaz satırı parlar."
+    },
+    {
+      "id": "initial-design-problems",
+      "name": "Initial design & its problems — İlk tasarım: SPOF, ölçek, darboğaz",
+      "explain": "İlk tasarımda 'Service 1..N' denen tetikleyiciler (bir mikroservis, bir cron job ya da dağıtık bir sistem olabilir; örn. ödeme hatırlatan faturalama servisi veya teslimat SMS'i atan alışveriş sitesi) tek bir bildirim sunucusunu çağırır. Bu sunucu API sağlar, payload'ları oluşturur ve üçüncü parti servislere iletir. Basit ama üç ciddi sorunu var. Birincisi tek sunucu tek hata noktasıdır (SPOF). İkincisi veritabanı, cache ve farklı bildirim işleme bileşenleri aynı kutuda olduğu için bunları birbirinden bağımsız ölçeklemek zordur. Üçüncüsü HTML sayfası oluşturmak ve üçüncü parti servislerden yanıt beklemek gibi işler kaynak yoğundur; hepsi tek sistemde olunca özellikle yoğun saatlerde aşırı yük ve performans darboğazı oluşur.",
+      "key_points": [
+        "Service 1..N: mikroservis, cron job veya dağıtık sistem olabilir",
+        "Tek bildirim sunucusu: API sağlar + payload oluşturur",
+        "Sorun 1: SPOF",
+        "Sorun 2: DB, cache, işleme bileşenleri bağımsız ölçeklenemez",
+        "Sorun 3: performans darboğazı (HTML oluşturma, dış servis yanıtı bekleme), özellikle zirve saatlerde"
+      ],
+      "analogy": "Tüm siparişleri alan, yemeği pişiren, kasaya bakan ve paket servise çıkan tek kişilik bir dükkan: o kişi hastalanırsa dükkan kapanır, öğle saatinde de kuyruk kapıya kadar uzar.",
+      "visual": "Soldan gelen servis kutuları tek bir 'Notification System' kutusuna ok atar; kutu üstündeki yük göstergesi zirve saatinde kırmızıya çıkar, sonra kutu çatlayıp söner ve sağdaki tüm kanallar griye döner. Üç uyarı rozeti belirir: SPOF, Ölçeklenemez, Darboğaz."
+    },
+    {
+      "id": "third-party-extensibility",
+      "name": "Extensibility for third-party services — Takılıp çıkarılabilir sağlayıcılar",
+      "explain": "Teslimatı fiilen üçüncü parti servisler yapar, bu yüzden onlarla entegrasyonda genişletilebilirlik kritik önemdedir. İyi genişletilebilirlik, bir sağlayıcıyı sisteme kolayca ekleyip çıkarabilmek demektir. Bunun iki nedeni var: bir sağlayıcı yeni bir pazarda hiç bulunmayabilir (FCM'nin Çin'de olmaması gibi) veya gelecekte kullanılamaz hale gelebilir. Tasarım, sağlayıcıyı değiştirmenin tüm sistemi yeniden yazmayı gerektirmeyeceği şekilde kurulmalıdır.",
+      "key_points": [
+        "Sağlayıcıyı plug/unplug edebilmek hedeftir",
+        "Yeni pazarlarda sağlayıcı olmayabilir (ör. Çin'de FCM yok)",
+        "Sağlayıcı ileride kapanabilir veya değişebilir"
+      ],
+      "analogy": "Duvardaki prizler gibi: ütüyü çıkarıp yerine süpürgeyi takarsın, elektrik tesisatını değiştirmen gerekmez.",
+      "visual": "Worker'ların sağında soket şeklinde yuvalar; her yuvaya bir sağlayıcı kartuşu takılı. Oyuncu bir kartuşu çekip yenisini taktığında akış kesintisiz devam eder; yuvaların arkasındaki sistem hiç değişmez."
+    },
+    {
+      "id": "improved-design",
+      "name": "Improved high-level design — Kuyruklu, ölçeklenebilir tasarım",
+      "explain": "İlk tasarımın sorunlarını çözmek için üç değişiklik yapılır: veritabanı ve cache bildirim sunucusunun dışına taşınır, birden fazla bildirim sunucusu eklenip otomatik yatay ölçekleme kurulur ve bileşenleri ayırmak için mesaj kuyrukları eklenir. Diyagram soldan sağa okunur: Service 1..N → Bildirim sunucuları (yanlarında Cache ve DB) → kanal başına bir kuyruk (iOS PN, Android PN, SMS, Email) → her kuyruğun worker'ları → üçüncü parti servisler → cihazlar. Böylece her katman kendi başına ölçeklenebilir, bir parçadaki yavaşlık diğerlerini kilitlemez.",
+      "key_points": [
+        "DB ve cache sunucudan ayrıldı",
+        "Bildirim sunucuları çoğaltıldı + otomatik yatay ölçekleme",
+        "Mesaj kuyrukları ile decoupling",
+        "Kanal başına ayrı kuyruk ve ayrı worker grubu",
+        "Soldan sağa: servisler → sunucular → kuyruklar → worker'lar → sağlayıcılar → cihazlar (retry, log, şablon gibi parçalar derin dalışta eklenir)"
+      ],
+      "analogy": "Tek kişilik dükkanın, sipariş alan garsonlar, mutfak önündeki sipariş fişi rayı ve her yemek türü için ayrı aşçıların olduğu bir restorana dönüşmesi.",
+      "visual": "Önceki tek kutulu tasarım 'evrim' animasyonuyla parçalanır: DB/cache aşağı kayar, sunucu üçe çoğalır, aralarına dört renkli kuyruk boru hattı açılır, her borunun ucunda worker kümesi belirir. Mesaj topları soldan sağa akar; bir worker'dan kuyruğun başına geri dönen kıvrık bir 'retry' oku vardır."
+    },
+    {
+      "id": "notification-servers",
+      "name": "Notification servers & send API — Bildirim sunucuları ve gönderim API'si",
+      "explain": "Bildirim sunucuları dört iş yapar. Servislerin bildirim göndermesi için API sunar; bu API'ler spam'i önlemek için yalnızca iç ağdan veya doğrulanmış istemcilerden erişilebilir. E-posta, telefon numarası gibi alanlar için temel doğrulamalar yapar. Bildirimi oluşturmak için gereken veriyi cache'ten veya veritabanından çeker. Son olarak bildirim verisini paralel işlenmesi için mesaj kuyruklarına koyar. Bölümdeki örnek API POST https://api.example.com/v/sms/send şeklindedir (metin bunu e-posta gönderme örneği olarak sunar); istek gövdesi alıcıyı user_id listesiyle ('to'), göndereni e-posta adresiyle ('from'), konuyu ('subject') ve type/value çiftlerinden oluşan içeriği ('content') taşır.",
+      "key_points": [
+        "API'ler yalnızca iç kullanım veya doğrulanmış istemciler için (anti-spam)",
+        "Temel doğrulama: e-posta, telefon numarası vb.",
+        "Render için gereken veriyi cache/DB'den çeker",
+        "Sonucu kuyruğa koyar → paralel işleme",
+        "Örnek uç nokta: POST https://api.example.com/v/sms/send; gövde alanları: to[{user_id}], from{email}, subject, content[{type, value}]"
+      ],
+      "analogy": "Postanedeki gişe memuru gibi: kimliğini kontrol eder, adresin geçerli mi bakar, gerekirse kayıttan bilgini çeker ve mektubu doğru torbaya atar; mektubu kendisi taşımaz.",
+      "visual": "Sunucu kutusunun içinde dört istasyonlu bir bant: 'Kimlik kontrol' kilidi → 'Doğrula' onay işareti → 'Cache/DB'den çek' büyüteci → 'Kuyruğa at' huni. Geçersiz e-posta taşıyan bir istek doğrulama istasyonunda kırmızıya dönüp atılır."
+    },
+    {
+      "id": "message-queues-per-channel",
+      "name": "Message queues per notification type — Kanal başına ayrı kuyruk",
+      "explain": "Mesaj kuyrukları bileşenler arasındaki bağımlılıkları kaldırır ve çok yüksek hacimde bildirim gönderileceği anlarda tampon (buffer) görevi görür. Kritik tasarım kararı, her bildirim türüne ayrı bir kuyruk atanmasıdır: iOS PN kuyruğu, Android PN kuyruğu, SMS kuyruğu, Email kuyruğu. Böylece bir üçüncü parti servisteki kesinti (örneğin SMS sağlayıcısı çöktüğünde) sadece kendi kuyruğunun birikmesine yol açar; diğer bildirim türleri etkilenmeden akmaya devam eder.",
+      "key_points": [
+        "Decoupling: üretici ve tüketici birbirini beklemez",
+        "Buffer: ani hacim patlamalarını emer",
+        "Her bildirim türüne ayrı kuyruk → arıza izolasyonu",
+        "Bir sağlayıcının kesintisi diğer kanalları durdurmaz"
+      ],
+      "analogy": "Otoyol gişesinde araç tipine göre ayrılmış şeritler gibi: kamyon şeridinde kaza olursa otomobil şeridi akmaya devam eder.",
+      "visual": "Dört paralel cam boru; içlerinde renkli toplar akar. Oyuncu SMS sağlayıcısını 'kapat' düğmesiyle düşürdüğünde yalnız SMS borusu dolmaya başlar ve sarıdan kırmızıya döner; diğer üç boru normal hızda akmaya devam eder. Karşılaştırma için 'tek ortak kuyruk' modunda aynı kesinti tüm boruyu tıkar."
+    },
+    {
+      "id": "workers",
+      "name": "Workers — Kuyruktan çekip gönderen işçiler",
+      "explain": "Worker'lar, mesaj kuyruklarından bildirim olaylarını çeken (pull) ve bunları ilgili üçüncü parti servise gönderen sunucu listesidir. Her kuyruğun kendi worker grubu vardır. Worker'lar kuyruktan çektiği için kendi hızlarında çalışırlar; bildirim sunucuları onları beklemez. Kuyruk birikiyorsa çözüm daha fazla worker eklemektir. Derin dalışta worker'lar ayrıca bildirim log veritabanına yazar, şablonları kullanır ve hata durumunda bildirimi tekrar kuyruğa koyar.",
+      "key_points": [
+        "Kuyruktan pull eder, dış servise gönderir",
+        "Kanal başına worker grubu",
+        "Bağımsız ölçeklenir: kuyruk uzarsa worker ekle",
+        "Notification log'a yazar, template kullanır, hata olursa retry için kuyruğa geri koyar"
+      ],
+      "analogy": "Kargo deposunda banttan paket alıp doğru kamyona yükleyen hamallar: bant hızlanırsa vardiyaya yeni hamal çağırırsın.",
+      "visual": "Kuyruk borusunun ucunda küçük robot figürleri; her tick'te bir top kapıp sağlayıcıya fırlatırlar. Worker sayısı slider'ı artırıldığında robotlar çoğalır ve boru boşalma hızı görünür biçimde artar."
+    },
+    {
+      "id": "cache-and-db",
+      "name": "Cache & DB in notification system — Bildirim sisteminde cache ve veritabanı",
+      "explain": "Geliştirilmiş tasarımda cache ve veritabanı bildirim sunucusundan ayrı katmanlardır. Cache'te kullanıcı bilgisi, cihaz bilgisi ve bildirim şablonları tutulur; böylece her gönderimde veritabanına gitmek gerekmez. Veritabanı ise kullanıcı, bildirim ve ayarlarla ilgili kalıcı veriyi saklar (son tasarımda device, setting ve user info olarak etiketlenir). Bildirim sunucuları gönderim öncesi metadata'yı (kullanıcı bilgisi, device token, bildirim ayarı) önce cache'ten, gerekirse veritabanından alır.",
+      "key_points": [
+        "Cache: user info, device info, notification templates",
+        "DB: user, notification, settings verisi",
+        "Okuma sırası: önce cache, yoksa DB",
+        "Ayrı katman olduğu için bağımsız ölçeklenir"
+      ],
+      "analogy": "Masanın üstündeki not defteri (cache) ve arşiv dolabı (DB): sık baktığın telefon numaraları defterde, tüm resmi kayıtlar dolapta.",
+      "visual": "Bildirim sunucusundan aşağı uzanan iki katlı yapı: üstte hızlı yanıp sönen cache kutusu, altta DB silindirleri. Bir istek önce cache'e çarpar; 'hit' olursa yeşil ışıkla geri döner, 'miss' olursa DB'ye iner ve daha uzun bir yol izler."
+    },
+    {
+      "id": "prevent-data-loss",
+      "name": "Preventing data loss — Notification log ve veri kaybını önleme",
+      "explain": "Bildirim sistemindeki en önemli gereksinimlerden biri veri kaybetmemektir. Bildirimler genellikle gecikebilir veya sırası değişebilir; ama asla kaybolmamalıdır. Bunu sağlamak için sistem bildirim verisini bir veritabanında kalıcı hale getirir ve bir retry mekanizması uygular. Bu amaçla worker'ların yanına bir 'notification log' veritabanı eklenir: worker bildirimi sağlayıcıya (ör. APNs) gönderirken kaydını da log'a yazar, böylece başarısız olan bildirim yeniden denenebilir.",
+      "key_points": [
+        "Kural: gecikme olabilir, sıra değişebilir, kayıp ASLA",
+        "Notification log DB ile kalıcılık",
+        "Kalıcılık + retry birlikte kaybı önler"
+      ],
+      "analogy": "Kargo şirketinin her gönderiye barkod verip sisteme kaydetmesi: araç bozulsa bile kayıt durduğu için paket kaybolmaz, bir sonraki araçla yola çıkar.",
+      "visual": "Worker ile APNs arasındaki hatta bir top yolda patlar. Log kapalıyken top sonsuza kadar kaybolur ve 'KAYIP' sayacı artar; log açıkken worker'ın altındaki log silindirinde topun kopyası parlar ve top yeniden kuyruğa döner."
+    },
+    {
+      "id": "exactly-once-dedupe",
+      "name": "Exactly-once & dedupe — Tam bir kez teslim mümkün mü?",
+      "explain": "Kısa cevap: hayır. Bildirim çoğu zaman tam bir kez ulaşır, ama dağıtık sistemin doğası gereği yinelenen (duplicate) bildirimler oluşabilir; örneğin retry sırasında aynı olay iki kez işlenebilir. Yinelenmeyi azaltmak için bir dedupe mekanizması eklenir ve her hata senaryosu dikkatle ele alınır. Basit mantık şudur: bir bildirim olayı geldiğinde event ID'sine bakılır; bu ID daha önce görüldüyse olay atılır, görülmediyse bildirim gönderilir. Bu yaklaşım duplikasyonu azaltır ama mutlak exactly-once garantisi vermez.",
+      "key_points": [
+        "Exactly-once teslim garanti edilemez",
+        "Duplikasyon kaynağı: dağıtık ortam, retry'lar, hata senaryoları",
+        "Dedupe: event ID daha önce görüldü mü? Evet → at, Hayır → gönder",
+        "Amaç duplikasyonu azaltmak; sıfırlamak değil"
+      ],
+      "analogy": "Kapıdaki görevlinin davetiye numaralarını bir listeye işaretlemesi: aynı numarayla ikinci kez gelen içeri alınmaz.",
+      "visual": "Worker'ın girişinde bir 'görülmüş ID'ler' defteri. Aynı event ID'li iki top arka arkaya gelir; ilki defterde işaretlenip geçer, ikincisi defterdeki eşleşmeyle kırmızı yanıp çöpe düşer. Dedupe kapatılınca kullanıcının telefonunda aynı bildirim iki kez belirir."
+    },
+    {
+      "id": "notification-template",
+      "name": "Notification template — Bildirim şablonları",
+      "explain": "Büyük bir sistem günde milyonlarca bildirim gönderir ve bunların çoğu benzer formattadır. Her bildirimi sıfırdan inşa etmek yerine şablonlar kullanılır: önceden biçimlendirilmiş bir bildirim iskeleti; parametreler, stil ve takip linkleri doldurularak kişiye özel bildirim elde edilir. Bir push şablonu tipik olarak yer tutuculu bir gövde metni (ör. [ÜRÜN ADI], [TARİH]) ve bir CTA (call to action) düğme metni içerir. Faydaları: tutarlı format, daha az hata payı ve zaman tasarrufu.",
+      "key_points": [
+        "Şablon = önceden biçimlendirilmiş bildirim + doldurulacak parametreler",
+        "Özelleştirilebilen: parametreler, stil, tracking link",
+        "Yapı: BODY (yer tutuculu metin) + CTA",
+        "Faydalar: tutarlılık, daha az hata, zaman tasarrufu",
+        "Şablonlar cache'te tutulur"
+      ],
+      "analogy": "Düğün davetiyesi kalıbı gibi: tasarım hazır, sen sadece isimleri ve tarihi yazarsın.",
+      "visual": "Ekranda boşlukları kesik çizgili bir bildirim kartı: 'Favori [ÜRÜN ADI] stoklara döndü, [TARİH] tarihine kadar!' + 'Hemen Al' düğmesi. Oyuncu sağdaki veri kartlarını (ürün adı, tarih) boşluklara sürükler; kart anında kişiselleşmiş bir push'a dönüşür."
+    },
+    {
+      "id": "notification-settings",
+      "name": "Notification settings & opt-in — Kullanıcı bildirim ayarları",
+      "explain": "Kullanıcılar günde çok fazla bildirim alır ve kolayca bunalır. Bu yüzden uygulamalar kullanıcıya kanal bazında ince ayarlı kontrol verir. Bu bilgi 'notification setting' tablosunda saklanır: user_id (bigInt), channel (varchar; push notification, email veya SMS) ve opt_in (boolean; bu kanaldan bildirim almayı kabul edip etmediği). Herhangi bir bildirim gönderilmeden önce kullanıcının o bildirim türü için opt-in olup olmadığı kontrol edilir; değilse bildirim gönderilmez.",
+      "key_points": [
+        "Tablo: user_id bigInt, channel varchar, opt_in boolean",
+        "Kanal bazında tercih: push / email / SMS",
+        "Kural: göndermeden ÖNCE opt-in kontrolü",
+        "Kullanıcı ayarlarına saygı = güven ve daha az şikayet"
+      ],
+      "analogy": "Kapına asılan 'Reklam bırakmayınız' etiketi gibi: postacı önce etikete bakar, sonra zarfı bırakıp bırakmayacağına karar verir.",
+      "visual": "Kullanıcı profil kartında üç anahtar (Push / E-posta / SMS). Oyuncu SMS anahtarını kapattığında SMS kuyruğundan bu kullanıcıya giden toplar sunucu çıkışında 'opt-out' damgasıyla durdurulur; diğer kanallardan gelenler geçer."
+    },
+    {
+      "id": "notification-rate-limiting",
+      "name": "Rate limiting (frequency capping) — Kullanıcı başına bildirim sınırı",
+      "explain": "Kullanıcıyı bildirim yağmuruna tutmamak için bir kullanıcının alabileceği bildirim sayısı sınırlanabilir. Bu önemlidir çünkü çok sık bildirim gönderirsen kullanıcı bildirimleri tamamen kapatabilir ve onu kalıcı olarak kaybedersin. Son tasarımda rate limiting, kimlik doğrulama ile birlikte bildirim sunucularına eklenen kritik özelliklerden biridir. Kullanıcılar aldıkları bildirim sayısına konan bu frekans sınırını (frequency capping) takdir eder.",
+      "key_points": [
+        "Kullanıcı başına alınabilecek bildirim sayısına üst sınır",
+        "Neden: fazla bildirim → kullanıcı bildirimleri tümden kapatır",
+        "Bildirim sunucusu katmanında uygulanır",
+        "Bölüm 4'teki rate limiter algoritmaları burada kullanılabilir"
+      ],
+      "analogy": "Arkadaşına günde bir kez mesaj atmak tatlıdır; saatte yirmi kez atarsan seni engeller.",
+      "visual": "Kullanıcının telefonunun yanında bir 'sabır barı'. Her bildirimde biraz azalır, zamanla dolar. Rate limit kapalıyken bar sıfıra iner ve telefon 'Bildirimleri Kapat' animasyonu yapar; limit açıkken fazla bildirimler sunucuda bekletilir veya düşürülür ve bar yeşilde kalır."
+    },
+    {
+      "id": "retry-mechanism",
+      "name": "Retry mechanism — Yeniden deneme mekanizması",
+      "explain": "Bir üçüncü parti servis bildirimi gönderemezse bildirim yeniden denenmek üzere mesaj kuyruğuna geri eklenir. Worker'lar önceden tanımlanmış belirli bir sayıda yeniden dener. Sorun devam ederse geliştiricilere bir alarm (alert) gönderilir. Bu mekanizma, notification log ile birlikte veri kaybını önleyen ve hata oranını düşüren temel güvenilirlik aracıdır.",
+      "key_points": [
+        "Hata → bildirim kuyruğa geri konur",
+        "Önceden tanımlı maksimum deneme sayısı",
+        "Sorun sürerse geliştiricilere alert",
+        "Retry duplikasyon üretebilir → dedupe ile birlikte düşünülmeli"
+      ],
+      "analogy": "Kapıyı çaldın, açan olmadı: kurye birkaç kez tekrar uğrar; hâlâ olmazsa merkeze haber verir.",
+      "visual": "Worker'dan kuyruğun başına uzanan kıvrık 'retry on error' oku. Başarısız top üstünde deneme sayacıyla (1/3, 2/3, 3/3) geri döner; sınır aşılınca top kırmızı bir alarm zilini çaldırır ve 'Geliştiriciye bildirildi' etiketi belirir."
+    },
+    {
+      "id": "push-security",
+      "name": "Security in push notifications — appKey / appSecret",
+      "explain": "iOS ve Android uygulamalarında push bildirim API'lerini korumak için appKey ve appSecret ikilisi kullanılır. Yalnızca kimliği doğrulanmış veya doğrulanmış istemciler API'lerimizi kullanarak push gönderebilir. Bu, sistemin bir spam fabrikasına dönüşmesini engeller. Son tasarımda bildirim sunucularına eklenen 'authentication' özelliği bu güvenlik ihtiyacını karşılar.",
+      "key_points": [
+        "appKey + appSecret çifti ile kimlik doğrulama",
+        "Sadece doğrulanmış istemciler bildirim gönderebilir",
+        "Bildirim sunucularında authentication katmanı"
+      ],
+      "analogy": "Apartman kapısındaki şifreli kilit: şifreyi (appKey/appSecret) bilmeyen içeri giremez, dolayısıyla tüm dairelere broşür dağıtamaz.",
+      "visual": "Bildirim sunucusunun önünde bir kilit kapısı. Anahtar+şifre ikonlu istekler geçer; anahtarsız gri istekler kapıdan sekip düşer ve 'reddedildi' sayacı artar."
+    },
+    {
+      "id": "monitor-queued",
+      "name": "Monitoring queued notifications — Kuyruk derinliğini izleme",
+      "explain": "İzlenmesi gereken ana metrik, kuyrukta bekleyen toplam bildirim sayısıdır. Bu sayı büyükse worker'lar olayları yeterince hızlı işleyemiyor demektir. Teslimatta gecikmeyi önlemek için daha fazla worker eklenmelidir. Zaman içinde kuyruktaki mesaj sayısını gösteren bir grafik (ör. son bir dakikadaki kuyruk uzunluğu) bu durumu çıplak gözle görmeyi sağlar.",
+      "key_points": [
+        "Ana metrik: kuyruktaki toplam bildirim sayısı",
+        "Yüksek değer = worker'lar yetişemiyor",
+        "Çözüm: worker sayısını artır",
+        "Zaman serisi grafiğiyle izlenir"
+      ],
+      "analogy": "Market kasasındaki kuyruk: sıra uzadıkça müdür yeni kasa açar.",
+      "visual": "Ekranın üstünde canlı bir çizgi grafik: her kuyruk için ayrı renkli çizgi, son 60 saniyelik pencere. Çizgi eşik çizgisini aştığında grafik kırmızı yanıp söner ve 'Worker ekle' düğmesi titreşir."
+    },
+    {
+      "id": "events-tracking",
+      "name": "Events tracking & analytics — Olay takibi ve bildirim yaşam döngüsü",
+      "explain": "Açılma oranı (open rate), tıklama oranı (click rate) ve etkileşim (engagement) gibi metrikler müşteri davranışını anlamak için önemlidir. Bu olay takibini bir analytics servisi yapar ve bildirim sistemiyle entegre edilmesi genellikle gerekir. Takip edilen olaylar bir yaşam döngüsü oluşturur: start → pending → sent → deliver; teslim edildikten sonra click veya unsubscribe dalı; pending ya da sent aşamasından error durumuna geçilebilir. Son tasarımda bildirim sunucusu 'send pending', worker 'sent', cihaz ise 'click tracking' olaylarını analytics servisine bildirir.",
+      "key_points": [
+        "Metrikler: open rate, click rate, engagement",
+        "Analytics servisi ile entegrasyon gerekir",
+        "Durumlar: start → pending → sent → deliver → (click | unsubscribe)",
+        "pending veya sent → error",
+        "Kaynaklar: sunucu (pending), worker (sent), cihaz (click)"
+      ],
+      "analogy": "Kargo takip numarası gibi: 'hazırlanıyor → yola çıktı → teslim edildi' adımlarını görürsün; paket açılıp kullanıldı mı, iade mi edildi, onu da öğrenmek istersin.",
+      "visual": "Yaşam döngüsü daireleri bir yol haritası gibi dizilir; bir bildirim tokeni daireden daireye zıplar. 'deliver'dan sonra iki yola ayrılır (click yeşil, unsubscribe turuncu). Hata simülasyonunda token pending veya sent'ten kırmızı 'error' dairesine düşer. Alt köşede canlı open/click oranları güncellenir."
+    },
+    {
+      "id": "updated-design",
+      "name": "Updated design — Son tasarımın bütünü",
+      "explain": "Her şey bir araya geldiğinde tasarım şöyle görünür: Service N bildirim sunucularını çağırır; sunucularda artık authentication ve rate limit katmanları vardır, metadata için cache ve DB'ye (device, setting, user info) erişirler ve 'send pending' olayını analytics servisine yollarlar. Olay kanalın kuyruğuna (ör. iOS PN) düşer; worker'lar onu çeker, notification template ile içeriği oluşturur, notification log'a kaydeder, APNs'e gönderir ve 'sent' olayını analytics'e bildirir. Hata olursa bildirim 'retry on error' ile kuyruğa geri döner ve belirli sayıda yeniden denenir. Cihazdaki tıklama da analytics servisine 'click tracking' olarak akar; izleme ve takip sistemleri sistem sağlığı ve gelecekteki iyileştirmeler için kullanılır.",
+      "key_points": [
+        "Yeni: authentication + rate limiting (sunucuda)",
+        "Yeni: retry mekanizması (belirli sayıda)",
+        "Yeni: notification template",
+        "Yeni: notification log",
+        "Yeni: monitoring ve analytics/tracking"
+      ],
+      "analogy": "Tamamlanmış bir havalimanı: güvenlik kontrolü (auth), kapasite sınırı (rate limit), bekleme salonları (kuyruklar), yer ekipleri (worker), uçuş kayıtları (log) ve kontrol kulesi ekranları (monitoring/analytics).",
+      "visual": "Ekip ekip açılan bir 'tam harita': oyuncu önceki levellerde kazandığı her bileşeni (kilit, hız sınırlayıcı, kuyruk, worker, şablon, log, analytics) doğru yere yerleştirerek son diyagramı tamamlar; her yerleşimde ilgili akış oku parlar."
+    }
+  ],
+  "flows": [
+    {
+      "name": "İletişim bilgisi toplama akışı",
+      "steps": [
+        "Kullanıcı uygulamayı yükler veya ilk kez kaydolur.",
+        "İstek load balancer'a gelir ve API sunucularından birine dağıtılır.",
+        "API sunucuları e-posta ve telefon numarasını user tablosuna, device token'ı device tablosuna yazar.",
+        "Kullanıcının her yeni cihazı device tablosuna aynı user_id ile yeni bir satır olarak eklenir."
+      ]
+    },
+    {
+      "name": "Bildirim gönderme akışı (geliştirilmiş tasarım)",
+      "steps": [
+        "Bir servis (Service 1..N), bildirim sunucularının sunduğu API'yi çağırır.",
+        "Bildirim sunucuları kullanıcı bilgisi, device token ve bildirim ayarı gibi metadata'yı cache'ten ya da veritabanından çeker.",
+        "Bildirim olayı türüne uygun kuyruğa gönderilir (ör. iOS push olayı iOS PN kuyruğuna).",
+        "Worker'lar mesaj kuyruklarından bildirim olaylarını çeker.",
+        "Worker'lar bildirimleri ilgili üçüncü parti servise (APNs, FCM, SMS veya e-posta servisi) gönderir.",
+        "Üçüncü parti servisler bildirimi kullanıcının cihazına ulaştırır."
+      ]
+    },
+    {
+      "name": "Son tasarımda uçtan uca akış (güvenilirlik ve takip dahil)",
+      "steps": [
+        "Service N, bildirim sunucusunu çağırır; sunucu appKey/appSecret ile kimlik doğrulaması yapar.",
+        "Bildirim sunucusu rate limit kontrolü yapar ve e-posta/telefon gibi alanları doğrular.",
+        "Bildirim sunucusu cache/DB'den kullanıcı bilgisi, device token ve notification setting kaydını okur; kullanıcı bu kanal için opt-in değilse bildirim gönderilmez.",
+        "Bildirim sunucusu analytics servisine 'send pending' olayını bildirir ve olayı ilgili kuyruğa koyar.",
+        "Worker olayı kuyruktan çeker; event ID'yi kontrol eder, daha önce görüldüyse olayı atar (dedupe).",
+        "Worker notification template'i parametrelerle doldurur ve kaydı notification log veritabanına yazar.",
+        "Worker bildirimi üçüncü parti servise (ör. APNs) gönderir ve analytics servisine 'sent' olayını bildirir.",
+        "Gönderim başarısız olursa bildirim kuyruğa geri konur ve önceden tanımlı sayıda yeniden denenir; sorun sürerse geliştiricilere alarm gider.",
+        "Cihaz bildirimi alır; kullanıcı tıklarsa 'click' olayı analytics servisine akar."
+      ]
+    },
+    {
+      "name": "Bildirim olay yaşam döngüsü (analytics)",
+      "steps": [
+        "start: bildirim oluşturuldu.",
+        "pending: gönderilmek üzere sırada bekliyor (hata olursa error).",
+        "sent: üçüncü parti servise gönderildi (hata olursa error).",
+        "deliver: cihaza teslim edildi.",
+        "click veya unsubscribe: kullanıcı bildirime tıkladı ya da aboneliğini iptal etti."
+      ]
+    }
+  ],
+  "numbers": [
+    {
+      "label": "Günlük mobil push bildirimi",
+      "value": "10 milyon / gün",
+      "note": "En büyük hacim push'ta; iOS ve Android kuyrukları ve worker'ları buna göre boyutlandırılır."
+    },
+    {
+      "label": "Günlük SMS",
+      "value": "1 milyon / gün",
+      "note": "En küçük hacim ama genelde ücretli ticari sağlayıcıya bağlı; ayrı kuyruk sayesinde arızası diğer kanalları etkilemez."
+    },
+    {
+      "label": "Günlük e-posta",
+      "value": "5 milyon / gün",
+      "note": "HTML oluşturma gibi kaynak yoğun işler içerebilir; bu yüzden işleme kuyruk arkasındaki worker'lara bırakılır."
+    },
+    {
+      "label": "Toplam günlük bildirim (türetilmiş)",
+      "value": "10M + 1M + 5M = 16 milyon / gün",
+      "note": "Tahmini ortalama: 16.000.000 / 86.400 ≈ 185 bildirim/sn (bölümde verilmez, kaba hesap). Zirve saatlerde bunun birkaç katı beklenir; kuyruklar bu farkı tamponlar."
+    },
+    {
+      "label": "Push için ortalama hız (türetilmiş)",
+      "value": "10.000.000 / 86.400 ≈ 116 push/sn",
+      "note": "Back-of-the-envelope pratiği; bölüm doğrudan QPS vermez."
+    },
+    {
+      "label": "user tablosu alanları",
+      "value": "user_id bigint, email varchar, country_code integer, phone_number integer, created_at timestamp",
+      "note": "E-posta ve telefon kullanıcıya bağlıdır, tek satırda tutulur."
+    },
+    {
+      "label": "device tablosu alanları",
+      "value": "id bigint, device_token varchar, user_id bigint, last_logged_in_at timestamp",
+      "note": "user ile bire-çok ilişki; bir kullanıcının tüm cihazlarına push gidebilir."
+    },
+    {
+      "label": "notification setting tablosu",
+      "value": "user_id bigInt, channel varchar (push / email / SMS), opt_in boolean",
+      "note": "Her gönderimden önce kontrol edilir."
+    },
+    {
+      "label": "Kanal / kuyruk sayısı",
+      "value": "4 kuyruk: iOS PN, Android PN, SMS, Email",
+      "note": "Her türün ayrı kuyruğu olması arıza izolasyonu sağlar."
+    }
+  ],
+  "tradeoffs": [
+    {
+      "topic": "Tek bildirim sunucusu mu, kuyruklu dağıtık mimari mi?",
+      "options": [
+        {
+          "name": "Tek bildirim sunucusu (ilk tasarım)",
+          "pros": [
+            "Kurması ve anlaması çok basit",
+            "Az bileşen, az operasyon yükü"
+          ],
+          "cons": [
+            "SPOF",
+            "DB, cache ve işleme bileşenleri bağımsız ölçeklenemez",
+            "HTML oluşturma ve dış servis beklemesi yüzünden zirvede darboğaz"
+          ]
+        },
+        {
+          "name": "Çoklu sunucu + ayrı cache/DB + mesaj kuyrukları + worker'lar (geliştirilmiş tasarım)",
+          "pros": [
+            "Otomatik yatay ölçekleme",
+            "Bileşenler birbirinden bağımsız",
+            "Kuyruklar yük patlamalarını tamponlar",
+            "Her katman ayrı ölçeklenir"
+          ],
+          "cons": [
+            "Daha fazla bileşen ve izleme ihtiyacı",
+            "Dağıtık yapı yüzünden duplikasyon gibi yeni sorunlar"
+          ]
+        }
+      ],
+      "verdict": "Günde milyonlarca bildirim ve zirve yükü varsa kuyruklu dağıtık mimari şarttır; tek sunucu sadece başlangıç noktası olarak anlatılır ve sorunları teşhis edilir."
+    },
+    {
+      "topic": "Tüm türler için tek kuyruk mu, tür başına ayrı kuyruk mu?",
+      "options": [
+        {
+          "name": "Tek ortak kuyruk",
+          "pros": [
+            "Daha az kuyruk yönetimi"
+          ],
+          "cons": [
+            "Bir sağlayıcının kesintisi ortak kuyruğu tıkar, tüm kanallar gecikir",
+            "Kanalları ayrı ayrı ölçeklemek zor"
+          ]
+        },
+        {
+          "name": "Bildirim türü başına ayrı kuyruk (iOS PN, Android PN, SMS, Email)",
+          "pros": [
+            "Arıza izolasyonu: bir sağlayıcı çökse diğerleri akar",
+            "Her kanalın worker'ı kendi hacmine göre ölçeklenir"
+          ],
+          "cons": [
+            "Daha fazla kuyruk ve worker grubu yönetmek gerekir"
+          ]
+        }
+      ],
+      "verdict": "Bölümün tercihi tür başına ayrı kuyruktur; üçüncü parti servisler bağımsız olarak arızalanabildiği için izolasyon kritik."
+    },
+    {
+      "topic": "Teslim garantisi: exactly-once hayali mi, at-least-once + dedupe mi?",
+      "options": [
+        {
+          "name": "Exactly-once teslim garantisi aramak",
+          "pros": [
+            "Kağıt üzerinde ideal kullanıcı deneyimi"
+          ],
+          "cons": [
+            "Dağıtık ortamda garanti edilemez"
+          ]
+        },
+        {
+          "name": "Kalıcılık + retry (kaybetme) ve event ID ile dedupe (duplikasyonu azalt)",
+          "pros": [
+            "Veri kaybı önlenir",
+            "Duplikasyon büyük ölçüde azalır",
+            "Uygulaması basit"
+          ],
+          "cons": [
+            "Nadiren duplikasyon yine olabilir",
+            "Görülen ID'leri saklamak ek depolama ister"
+          ]
+        }
+      ],
+      "verdict": "Bildirimler gecikebilir ve sırası değişebilir ama kaybolmamalıdır; bu yüzden kaybetmemeyi önceliklendirip duplikasyonu dedupe ile minimize etmek doğru yaklaşımdır."
+    },
+    {
+      "topic": "E-posta: kendi mail sunucun mu, ticari servis mi?",
+      "options": [
+        {
+          "name": "Kendi e-posta sunucuları",
+          "pros": [
+            "Tam kontrol"
+          ],
+          "cons": [
+            "Teslim oranı ve analitik altyapısını kendin kurmalısın"
+          ]
+        },
+        {
+          "name": "Ticari servis (Sendgrid, Mailchimp vb.)",
+          "pros": [
+            "Daha iyi delivery rate",
+            "Hazır veri analitiği"
+          ],
+          "cons": [
+            "Dış bağımlılık; kesinti ve pazar erişilebilirliği riski → genişletilebilirlik gerekir"
+          ]
+        }
+      ],
+      "verdict": "Çoğu şirket ticari servisi seçer; bağımlılık riskini sağlayıcıyı takıp çıkarılabilir yapan bir tasarımla yönetir."
+    },
+    {
+      "topic": "Bildirim sıklığı: daha çok mu gönder, sınırla mı?",
+      "options": [
+        {
+          "name": "Sınırsız gönderim",
+          "pros": [
+            "Kısa vadede daha fazla temas"
+          ],
+          "cons": [
+            "Kullanıcı bunalır ve bildirimleri tamamen kapatabilir"
+          ]
+        },
+        {
+          "name": "Kullanıcı başına rate limiting + opt-in kontrolü",
+          "pros": [
+            "Kullanıcı güveni korunur",
+            "Opt-out ve bildirim kapatma riski azalır"
+          ],
+          "cons": [
+            "Bazı bildirimler gecikir veya hiç gönderilmez"
+          ]
+        }
+      ],
+      "verdict": "Kullanıcı ayarlarına saygı ve frekans sınırı uzun vadede kanalı canlı tutar; bölüm ikisini de son tasarıma ekler."
+    }
+  ],
+  "simulation": {
+    "title": "Bildirim Kontrol Kulesi: 16 Milyonluk Gün",
+    "goal": "Simüle edilmiş bir 'gün' (180 tick'lik oyun süresi) boyunca: (1) kayıp bildirim sayısı = 0, (2) gönderilmesi gereken bildirimlerin en az %95'i teslim edilmiş, (3) duplikasyon oranı < %1, (4) opt-out kullanıcıya giden bildirim = 0, (5) 'bildirimleri kapatan kullanıcı' sayısı < 5, (6) hiçbir kuyruk 20 tick'ten uzun süre kırmızı eşikte kalmamış olmalı. Tüm koşullar sağlanırsa 3 yıldız; ilk iki koşul + biri daha sağlanırsa 1-2 yıldız.",
+    "mechanic": "İki fazlı oyun. FAZ 1 (Tek Sunucu): Soldan Service 1..N kutuları (Faturalama, Lojistik, Kampanya) rastgele olay üretir; tümü tek bir 'Bildirim Sunucusu'na gider. Zirve saatinde sunucunun CPU barı dolar, sonra 'çökme' olayı tetiklenir ve tüm kanallar durur. Oyuncu üç sorunu (SPOF, Ölçeklenemez, Darboğaz) doğru etiketlerle eşleştirince FAZ 2 açılır. FAZ 2 (Geliştirilmiş Mimari): Ekranda soldan sağa Servisler → Bildirim sunucuları (sayısı ayarlanabilir, auto-scale anahtarı) → 4 kuyruk (iOS PN, Android PN, SMS, Email) → her kuyruğa worker grubu → 4 sağlayıcı (APNs, FCM, SMS servisi, Email servisi) → cihazlar. Oyuncunun kontrolleri: her kuyruk için worker slider'ı (0-20); bildirim sunucusu üzerinde anahtarlar: Authentication, Rate limit (kullanıcı başına saatlik üst sınır slider'ı), Opt-in kontrolü; worker üzerinde anahtarlar: Notification log, Retry (maks deneme slider'ı), Dedupe; 'Tek ortak kuyruk / Tür başına kuyruk' modu düğmesi; bir 'Sağlayıcı Değiştir' paneli (ör. Çin pazarı açıldığında FCM yerine Jpush/PushY kartuşu takmak). Rastgele olaylar: sağlayıcı kesintisi (bir sağlayıcı 15 sn boyunca %100 hata verir), zirve dalgası (olay üretim hızı 4 katına çıkar), spam saldırısı (kimliği doğrulanmamış istemciden yoğun istek), 'yeni pazar' olayı (Çin kullanıcıları gelir, FCM yolu kapalıdır). Her tick'te topların hareketi görünür; kuyruk boruları dolulukla sarı/kırmızıya döner; üstte 'Queued messages' canlı grafiği ve analytics paneli (pending/sent/deliver/click/unsubscribe/error sayaçları) bulunur. Başarısızlık görsel olarak: kaybolan top patlar ve KAYIP sayacı artar; duplikasyon olduğunda kullanıcının telefonunda aynı kart iki kez çıkar; rate limit yokken kullanıcının 'sabır barı' biter ve telefon 'Bildirimleri Kapat' animasyonu yapar; opt-out kullanıcıya bildirim giderse kırmızı 'Şikayet' rozeti çıkar; spam istekleri auth kapalıyken içeri sızar ve gerçek bildirimlerin önünü tıkar. Skor: teslim edilen bildirim +1, kayıp -50, duplikasyon -5, opt-out ihlali -20, bildirim kapatan kullanıcı -30, worker başına her saniye -0,05 maliyet (gereksiz worker'ı cezalandırmak için).",
+    "params": "Olay üretim hızı (oyun içi ölçekli): push 60/sn (iOS 30, Android 30), SMS 6/sn, Email 30/sn (10:1:5 oranı korunur; 10M/1M/5M günlük hacmin oranı). Zirve dalgası çarpanı: x4, süre 20 sn. Worker kapasitesi: worker başına 5 olay/sn (sağlayıcı gecikmesi dahil); başlangıç worker'ı her kuyruk için 4. Sağlayıcı hata oranı: normalde %1, kesintide %100 (15 sn). Kuyruk kırmızı eşiği: 300 olay. Retry maksimum deneme: varsayılan 3. Kullanıcı sayısı: 1.000 sanal kullanıcı, her biri 1-3 cihaz; %10'u en az bir kanalda opt-out. Rate limit varsayılanı: kullanıcı başına oyun-saati başına 5 bildirim. Sabır barı: 10 birim, her bildirim -1, her 10 sn +1; 0'a inince kullanıcı tüm bildirimleri kapatır. Dedupe ID deposu: son 10.000 event ID. Spam saldırısı: 100 istek/sn, 10 sn.",
+    "logic": "Her olay: {event_id (benzersiz), user_id, channel ∈ {ios, android, sms, email}, template_id, params, attempts=0, authenticated: bool}.\nBildirim sunucusu (her tick):\n  for req in incoming:\n    if AUTH_ON and !req.authenticated: reject(req); continue   // spam engellenir\n    if !valid_contact(req): reject(req); continue                 // basit doğrulama\n    meta = cache.get(user) ?? db.get(user)                        // user info, device tokens, settings\n    if OPTIN_CHECK_ON and setting(user, channel).opt_in == false: drop(req, reason='opt-out'); continue\n    if OPTIN_CHECK_OFF and setting.opt_in == false: deliver_later_counts_as_violation = true\n    if RATELIMIT_ON and sent_count(user, window) >= LIMIT: drop_or_delay(req); continue\n    analytics.emit(req.event_id, 'pending')\n    if channel in {ios, android}: for token in meta.devices: enqueue(queue_for(channel), copy(req, token))   // kullanıcının tüm cihazları\n    else enqueue(queue_for(channel), req)\n  queue_for(ch) = SINGLE_QUEUE_MODE ? sharedQueue : queues[ch]\nWorker (kuyruk başına W worker, her biri tick başına CAP olay):\n  ev = queue.pull()\n  if DEDUPE_ON and seen.contains(ev.event_id + ev.token): discard(ev); continue\n  body = render(template[ev.template_id], ev.params)\n  if LOG_ON: notification_log.write(ev)\n  ok = provider[ev.channel].send(ev)     // provider down → ok=false; SINGLE_QUEUE_MODE'da başarısız olay kuyruğun başında bekleyip arkadakileri bloke eder\n  if ok: if DEDUPE_ON: seen.add(ev.event_id + ev.token); analytics.emit(ev.event_id, 'sent'); device.receive(ev) → 'deliver'; kullanıcı p=0.2 ile 'click', p=0.01 ile 'unsubscribe'\n  else:\n    analytics.emit(ev.event_id, 'error')\n    if RETRY_ON and (LOG_ON or event kuyrukta tutuluyor) and ev.attempts < MAX_RETRY: ev.attempts++; queue.push(ev)\n    elif RETRY_ON and ev.attempts >= MAX_RETRY: alert_developers(ev)  // kayıp sayılmaz, log'da durur\n    else: lost++   // retry veya log yoksa bildirim kaybolur\nDuplikasyon kaynağı: sağlayıcı 'zaman aşımı' (p=%2) döndürür ama aslında teslim etmiştir; retry aynı olayı tekrar gönderir. DEDUPE_OFF ise cihaz aynı event_id'yi iki kez alır → duplicate++.\nCihaz: aynı kullanıcıya gelen her bildirim sabır barını -1 düşürür; bar 0 → user.muted_all = true, muted_users++.\nYeni pazar olayı: market='CN' kullanıcılarının android olayları FCM'de her zaman başarısız; oyuncu 'Sağlayıcı Değiştir' panelinde CN için Jpush/PushY kartuşunu takarsa başarı normale döner.\nMonitoring: queued_total = Σ len(queue); grafik her sn güncellenir; len(queue) > 300 ise kırmızı ve kırmızıda kalma süresi sayılır.\nAuto-scale anahtarı açıksa: bildirim sunucusu CPU > %80 → +1 sunucu (maks 10).",
+    "teaches": [
+      "initial-design-problems",
+      "improved-design",
+      "message-queues-per-channel",
+      "workers",
+      "prevent-data-loss",
+      "exactly-once-dedupe",
+      "retry-mechanism",
+      "notification-settings",
+      "notification-rate-limiting",
+      "push-security",
+      "monitor-queued",
+      "events-tracking",
+      "third-party-extensibility",
+      "notification-template"
+    ],
+    "three_d": "Opsiyonel 3D 'kontrol kulesi' sahnesi: Bir havalimanı pisti metaforu. Solda servis binaları, ortada cam kuleli bildirim sunucuları, dört renkli şeffaf tüp (kuyruklar) içinde parlayan küreler (olaylar) akar; tüplerin sonunda küçük robot worker'lar küreleri yakalayıp sağdaki dört platforma (APNs bulutu, FCM alevi, SMS kulesi, e-posta posta kutusu) fırlatır; oradan kavisli ışık izleriyle yüzlerce minik telefon/laptop modeline iner. Kesinti olduğunda ilgili platform kırmızı sis içinde kalır ve sadece onun tüpü şişip kırmızıya döner. Retry okları tüpün başına dönen yay şeklinde ışık izleriyle gösterilir. Kamera, oyuncunun seçtiği kuyruğa yakınlaşabilir."
+  },
+  "mini_interactions": [
+    {
+      "concept": "improved-design",
+      "type": "drag-order",
+      "spec": "Karışık verilen 6 kartı doğru gönderim sırasına diz. Doğru sıra: (1) Servis, bildirim sunucusunun API'sini çağırır. (2) Bildirim sunucusu user info, device token ve bildirim ayarını cache/DB'den çeker. (3) Olay türüne uygun kuyruğa gönderilir (ör. iOS PN kuyruğu). (4) Worker'lar kuyruktan olayları çeker. (5) Worker'lar bildirimi üçüncü parti servise gönderir. (6) Üçüncü parti servis bildirimi cihaza ulaştırır."
+    },
+    {
+      "concept": "contact-info-gathering",
+      "type": "sort-into-buckets",
+      "spec": "Alanları doğru tabloya sürükle. Kovalar: 'user', 'device', 'notification setting'. Doğru eşleşme: user → email, country_code, phone_number, created_at; device → id, device_token, last_logged_in_at; notification setting → channel, opt_in. 'user_id' kartı üç tabloya da bırakılabilir (user'da birincil anahtar, device'da yabancı anahtar, setting'de kullanıcı referansı) ve bu bırakışta 'user_id her üç tabloyu birbirine bağlar; bir user'a çok sayıda device bağlanabilir' açıklaması gösterilir."
+    },
+    {
+      "concept": "sms-email-providers",
+      "type": "matching",
+      "spec": "Kanal ile sağlayıcıyı eşleştir. iOS push → APNs; Android push → FCM; Android push (Çin pazarı) → Jpush veya PushY; SMS → Twilio veya Nexmo; E-posta → Sendgrid veya Mailchimp. Yanlış eşleşmede kısa açıklama: örn. 'FCM Çin'de kullanılamaz, bu yüzden alternatif gerekir.'"
+    },
+    {
+      "concept": "events-tracking",
+      "type": "step-animation",
+      "spec": "Bir bildirim tokeni 'start' dairesinde durur; oyuncu her adımda geçerli bir sonraki durumu tıklar. Geçerli geçişler: start→pending; pending→sent; pending→error; sent→deliver; sent→error; deliver→click; deliver→unsubscribe. Geçersiz bir tıklama (ör. pending→deliver veya start→sent) kırmızı sallanma animasyonu ve 'Önce gönderilmesi gerekir' gibi ipucu üretir. Tamamlayınca analytics sayaçlarının nasıl güncellendiği gösterilir."
+    },
+    {
+      "concept": "exactly-once-dedupe",
+      "type": "toggle",
+      "spec": "Bir dizi olay akar: [E101, E102, E101, E103, E102]. Dedupe KAPALI iken telefon 5 bildirim gösterir (E101 ve E102 ikişer kez). Dedupe AÇIK iken 'görülen ID' defteri dolar: E101 ✓, E102 ✓, E101 ✗ (atıldı), E103 ✓, E102 ✗ (atıldı) → telefon 3 bildirim gösterir. Ardından soru: 'Dedupe ile exactly-once garanti edilir mi?' Doğru cevap: Hayır, duplikasyon azalır ama dağıtık sistemde tam garanti yoktur."
+    },
+    {
+      "concept": "scope-requirements",
+      "type": "calculator",
+      "spec": "Slider'larla günlük push, SMS ve e-posta hacmini ayarla (varsayılan 10M, 1M, 5M). Hesap makinesi toplamı ve ortalama saniyelik hızı gösterir: toplam = push + sms + email; ortalama/sn = toplam / 86.400. Varsayılanlarda: 16.000.000/gün, ≈185/sn; sadece push ≈116/sn. Ek bir 'zirve çarpanı' slider'ı (varsayılan x4) gerekli worker sayısını hesaplar: worker = ceil(ortalama × çarpan / worker_kapasitesi), worker_kapasitesi varsayılan 5 olay/sn. Not olarak 'Bu hesap kitapta yok; kaba tahmin pratiğidir' yazar."
+    }
+  ],
+  "quiz": [
+    {
+      "q": "Mülakatçı bildirim sisteminin 'soft real-time' olduğunu söylüyor. Bu ne anlama gelir?",
+      "options": [
+        "Bildirimler kesinlikle 1 saniye içinde teslim edilmeli, aksi halde düşürülmeli",
+        "Bildirimler mümkün olan en kısa sürede ulaşmalı, ama yük yüksekken hafif gecikme kabul edilebilir",
+        "Bildirimler sadece gece toplu olarak gönderilir",
+        "Bildirimler yalnızca kullanıcı uygulamayı açtığında çekilir"
+      ],
+      "answer": 1,
+      "explain": "Soft real-time hedefi hızlı teslimattır ama yüksek iş yükünde küçük gecikmelere tolerans vardır. '1 saniye içinde teslim, yoksa düşür' seçeneği hard real-time gibi katı bir süre sınırı tarif eder; bölüm böyle bir şart koymaz."
+    },
+    {
+      "q": "Bir iOS push bildirimi göndermek için provider'ın APNs'e ilettiği iki temel veri hangisidir?",
+      "options": [
+        "Telefon numarası ve SMS metni",
+        "appKey ve kullanıcı şifresi",
+        "E-posta adresi ve HTML şablonu",
+        "Device token ve JSON payload"
+      ],
+      "answer": 3,
+      "explain": "Provider, cihazı benzersiz tanımlayan device token'ı ve bildirim içeriğini taşıyan JSON sözlüğü olan payload'ı gönderir. appKey/appSecret bizim API'mizi korumak için kullanılır, APNs isteğinin temel içeriği değildir."
+    },
+    {
+      "q": "Şirketin Çin pazarına açılıyor ve Android kullanıcılarına push göndermek istiyorsun. Bölüme göre ne yapmalısın?",
+      "options": [
+        "FCM'yi kullanmaya devam etmek yeterli",
+        "Android kullanıcılarına sadece e-posta göndermek",
+        "Jpush veya PushY gibi alternatif bir sağlayıcıyı takmak; bu yüzden tasarım genişletilebilir olmalı",
+        "APNs üzerinden Android'e göndermek"
+      ],
+      "answer": 2,
+      "explain": "FCM Çin'de kullanılamaz; bölüm Jpush, PushY gibi alternatiflerin kullanıldığını söyler ve sağlayıcıların kolayca takılıp çıkarılabilmesi gerektiğini vurgular. APNs yalnızca iOS içindir."
+    },
+    {
+      "q": "Tek bildirim sunucusu kullanan ilk tasarımda bölümün saydığı üç sorun hangileridir?",
+      "options": [
+        "SPOF, bağımsız ölçekleme zorluğu, performans darboğazı",
+        "Yüksek maliyet, güvenlik açığı, düşük açılma oranı",
+        "Veri tutarsızlığı, cache miss, yanlış şablon",
+        "Opt-out eksikliği, rate limit eksikliği, CDN eksikliği"
+      ],
+      "answer": 0,
+      "explain": "Tek sunucu SPOF'tur; DB, cache ve işleme bileşenleri aynı yerde olduğu için ayrı ayrı ölçeklenemez; HTML oluşturma ve dış servis yanıtı beklemek zirve saatlerde aşırı yük yaratır. Diğer seçeneklerdeki maddeler ilk tasarımın sorunları olarak sayılmaz."
+    },
+    {
+      "q": "SMS sağlayıcın 10 dakikalığına çöktü. Geliştirilmiş tasarımda push ve e-posta bildirimleri neden etkilenmez?",
+      "options": [
+        "Çünkü SMS'ler e-posta kuyruğuna otomatik aktarılır",
+        "Çünkü bildirim sunucusu SMS isteklerini reddetmeye başlar",
+        "Çünkü her bildirim türünün ayrı bir mesaj kuyruğu ve worker grubu vardır",
+        "Çünkü cache tüm SMS'leri teslim eder"
+      ],
+      "answer": 2,
+      "explain": "Bölüm her bildirim türüne ayrı kuyruk atanmasının amacının, bir üçüncü parti servisin kesintisinin diğer türleri etkilememesi olduğunu söyler. SMS'leri başka kanala aktarmak bölümde geçmez."
+    },
+    {
+      "q": "Bildirim sistemi için bölümün güvenilirlik ilkesi hangisidir?",
+      "options": [
+        "Bildirimler asla gecikmemeli ama gerekirse kaybolabilir",
+        "Bildirimler gecikebilir veya sırası değişebilir ama asla kaybolmamalıdır",
+        "Bildirimler kesinlikle sırayla teslim edilmeli",
+        "Her bildirim tam olarak bir kez teslim edilmelidir"
+      ],
+      "answer": 1,
+      "explain": "Bölüm kayıpsızlığı en önemli gereksinim olarak koyar; gecikme ve sıra değişikliği tolere edilir. Exactly-once teslim ise dağıtık sistemde garanti edilemez, bu yüzden 'tam olarak bir kez' seçeneği yanlıştır."
+    },
+    {
+      "q": "Veri kaybını önlemek için bölüm hangi iki şeyi birlikte kullanır?",
+      "options": [
+        "CDN ve load balancer",
+        "Rate limiting ve şablonlar",
+        "Dedupe ve analytics",
+        "Notification log veritabanında kalıcılık ve retry mekanizması"
+      ],
+      "answer": 3,
+      "explain": "Bildirim verisi notification log veritabanına yazılır ve başarısız gönderimler yeniden denenir. Dedupe kayıp değil duplikasyon sorununa yöneliktir; bu yüzden cazip ama yanlış."
+    },
+    {
+      "q": "Worker'a sırayla şu event ID'ler geliyor: A1, B7, A1, C3. Bölümdeki dedupe mantığı uygulanırsa kaç bildirim gönderilir?",
+      "options": [
+        "4",
+        "3",
+        "2",
+        "1"
+      ],
+      "answer": 1,
+      "explain": "İlk A1 gönderilir ve kaydedilir, B7 gönderilir, ikinci A1 daha önce görüldüğü için atılır, C3 gönderilir: toplam 3. '4' dedupe olmasaydı geçerli olurdu."
+    },
+    {
+      "q": "Kuyruktaki toplam bildirim sayısı monitoring panelinde sürekli artıyor. Bölümün önerdiği aksiyon nedir?",
+      "options": [
+        "Daha fazla worker eklemek",
+        "Kuyruğu silip baştan başlamak",
+        "Rate limit'i kaldırmak",
+        "Notification log'u kapatıp hızlanmak"
+      ],
+      "answer": 0,
+      "explain": "Kuyruk büyüyorsa worker'lar olayları yeterince hızlı işleyemiyordur; gecikmeyi önlemek için worker sayısı artırılır. Log'u kapatmak hızlandırabilir ama veri kaybı korumasını yok eder."
+    },
+    {
+      "q": "Bir kullanıcı e-posta kanalında opt_in=false yapmış. Faturalama servisi ona ödeme hatırlatma e-postası göndermek istiyor. Bölüme göre ne olur?",
+      "options": [
+        "E-posta yine gönderilir, çünkü ödeme önemlidir",
+        "E-posta SMS'e çevrilip gönderilir",
+        "Gönderimden önce notification setting kontrol edilir ve bu kanal için bildirim gönderilmez",
+        "E-posta kuyruğa alınır ve kullanıcı opt-in olana kadar sonsuza dek bekler"
+      ],
+      "answer": 2,
+      "explain": "Bölüm, herhangi bir bildirim gönderilmeden önce kullanıcının o tür için opt-in olup olmadığının kontrol edildiğini söyler; opt-out olan kullanıcıya bildirim gitmez. Kanal değiştirmek veya bekletmek bölümde geçmez."
+    },
+    {
+      "q": "Push bildirim API'lerinin yalnızca doğrulanmış istemciler tarafından kullanılmasını sağlamak için bölüm hangi mekanizmayı önerir?",
+      "options": [
+        "Device token şifreleme",
+        "CAPTCHA",
+        "Event ID dedupe",
+        "appKey ve appSecret çifti"
+      ],
+      "answer": 3,
+      "explain": "iOS ve Android uygulamalarında push API'lerini korumak için appKey/appSecret kullanılır; yalnızca kimliği doğrulanmış istemciler bildirim gönderebilir. Dedupe güvenlik değil tekrar önleme aracıdır."
+    },
+    {
+      "q": "Analytics için takip edilen bildirim olaylarında, 'deliver' durumundan sonra gelebilecek iki dal hangileridir?",
+      "options": [
+        "click ve unsubscribe",
+        "pending ve sent",
+        "error ve retry",
+        "start ve pending"
+      ],
+      "answer": 0,
+      "explain": "Yaşam döngüsü start → pending → sent → deliver şeklindedir; teslimden sonra kullanıcı tıklayabilir (click) veya aboneliğini iptal edebilir (unsubscribe). error ise pending veya sent aşamasından gelir, deliver'dan sonra değil."
+    }
+  ],
+  "interview_tips": [
+    "Kapsamı netleştirmeden çizmeye başlama: hangi bildirim türleri, real-time mi (soft real-time), hangi cihazlar, tetikleyiciler (istemci mi, sunucu zamanlaması mı), opt-out var mı, günlük hacim ne (10M push, 1M SMS, 5M e-posta).",
+    "Yüksek seviye tasarımı üç başlıkta anlat: bildirim türlerinin nasıl çalıştığı, iletişim bilgisi toplama akışı, gönderme/alma akışı.",
+    "Önce bilerek basit tek sunuculu tasarımı göster, sonra sorunlarını (SPOF, bağımsız ölçeklenememe, performans darboğazı) kendin teşhis et ve iyileştirilmiş tasarıma geç; bu, mülakatçıya düşünme sürecini gösterir.",
+    "İyileştirmeyi üç maddeyle özetle: DB/cache'i sunucudan ayır, sunucuları çoğaltıp otomatik yatay ölçekle, mesaj kuyruklarıyla decouple et.",
+    "Her bildirim türüne ayrı kuyruk kararını gerekçesiyle söyle: bir sağlayıcının kesintisi diğer kanalları etkilemez.",
+    "Üçüncü parti sağlayıcılar için genişletilebilirliği vurgula; FCM'nin Çin'de olmaması gibi örnek ver.",
+    "Güvenilirlik sorularına hazır ol: 'Veri nasıl kaybolmaz?' → notification log + retry. 'Exactly-once mı?' → Hayır; event ID ile dedupe ve hata senaryolarını dikkatle ele alma.",
+    "Ek bileşenleri unutma: notification template, notification settings (opt-in), rate limiting (frequency capping), retry + geliştiriciye alarm, appKey/appSecret ile güvenlik, kuyruk derinliği izleme, analytics ile olay takibi.",
+    "Toparlarken beş başlığı say: güvenilirlik (sağlam retry), güvenlik (appKey/appSecret), izleme ve takip (akışın her aşamasında), kullanıcı ayarlarına saygı (önce ayarı kontrol et), rate limiting (frekans sınırı).",
+    "Sık hata: exactly-once teslimi garanti ettiğini iddia etmek veya opt-out kontrolünü göndermeden sonra yapmak."
+  ],
+  "glossary": [
+    {
+      "term": "Push notification",
+      "tr": "Uygulama kapalıyken bile cihaz ekranına düşen mobil bildirim."
+    },
+    {
+      "term": "APNs (Apple Push Notification Service)",
+      "tr": "Apple'ın iOS cihazlara push ileten uzak servisi."
+    },
+    {
+      "term": "FCM (Firebase Cloud Messaging)",
+      "tr": "Android cihazlara push göndermek için yaygın kullanılan servis; Çin'de kullanılamaz."
+    },
+    {
+      "term": "Provider",
+      "tr": "Bildirim isteğini oluşturup APNs/FCM gibi servise gönderen taraf (bizim sunucumuz)."
+    },
+    {
+      "term": "Device token",
+      "tr": "Push gönderimi için cihazı benzersiz tanımlayan kimlik."
+    },
+    {
+      "term": "Payload",
+      "tr": "Bildirimin içeriğini taşıyan JSON sözlüğü (başlık, gövde, badge vb.)."
+    },
+    {
+      "term": "Soft real-time",
+      "tr": "Mümkün olan en kısa sürede teslim; yüksek yükte hafif gecikmeye izin veren gerçek zamanlılık."
+    },
+    {
+      "term": "Opt-in / Opt-out",
+      "tr": "Kullanıcının belirli bir kanaldan bildirim almayı kabul etmesi / reddetmesi."
+    },
+    {
+      "term": "Message queue",
+      "tr": "Bileşenleri ayıran ve yük patlamalarında tampon görevi gören mesaj kuyruğu."
+    },
+    {
+      "term": "Worker",
+      "tr": "Kuyruktan olay çekip üçüncü parti servise gönderen sunucu."
+    },
+    {
+      "term": "Notification log",
+      "tr": "Bildirim verisinin kalıcı olarak yazıldığı, kaybı önleyen veritabanı."
+    },
+    {
+      "term": "Dedupe",
+      "tr": "Event ID kontrolüyle aynı bildirimin tekrar gönderilmesini engelleme."
+    },
+    {
+      "term": "Exactly-once delivery",
+      "tr": "Her mesajın tam bir kez teslimi; dağıtık sistemlerde garanti edilemez."
+    },
+    {
+      "term": "Notification template",
+      "tr": "Parametrelerle doldurulan, önceden biçimlendirilmiş bildirim kalıbı."
+    },
+    {
+      "term": "CTA (Call to action)",
+      "tr": "Kullanıcıyı bir eyleme çağıran düğme veya metin."
+    },
+    {
+      "term": "Rate limiting / Frequency capping",
+      "tr": "Kullanıcının alabileceği bildirim sayısına üst sınır koyma."
+    },
+    {
+      "term": "Retry mechanism",
+      "tr": "Başarısız bildirimi kuyruğa geri koyup belirli sayıda yeniden deneme."
+    },
+    {
+      "term": "appKey / appSecret",
+      "tr": "Push API'lerini yalnızca doğrulanmış istemcilere açan kimlik bilgisi çifti."
+    },
+    {
+      "term": "Analytics service",
+      "tr": "Açılma, tıklama, etkileşim gibi bildirim olaylarını toplayıp analiz eden servis."
+    },
+    {
+      "term": "Open rate / Click rate",
+      "tr": "Bildirimlerin açılma / tıklanma oranı."
+    },
+    {
+      "term": "SPOF (Single point of failure)",
+      "tr": "Çöktüğünde tüm sistemi durduran tek bileşen."
+    },
+    {
+      "term": "Extensibility",
+      "tr": "Sağlayıcıları sisteme kolayca takıp çıkarabilme esnekliği."
+    },
+    {
+      "term": "Cron job",
+      "tr": "Belirli zamanlarda otomatik çalışan zamanlanmış görev; bildirim tetikleyicisi olabilir."
+    }
+  ]
+}

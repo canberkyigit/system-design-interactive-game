@@ -1,0 +1,97 @@
+/* Ortak efektler (js/fx.js) + genel cila. Yalnızca transform/opacity canlandırılır. */
+
+/* Arka plan: yavaşça süzülen sıcak/serin ışık lekeleri (filtre yok, yalnız transform) */
+body::before{content:"";position:fixed;inset:-20vmax;z-index:-1;pointer-events:none;
+  background:
+    radial-gradient(40vmax 30vmax at 18% 22%,#0f4d5299,transparent 70%),
+    radial-gradient(34vmax 26vmax at 82% 30%,#3cc6b41a,transparent 70%),
+    radial-gradient(38vmax 30vmax at 60% 88%,#ff6b4a14,transparent 70%);
+  animation:fx-drift 38s ease-in-out infinite alternate}
+@keyframes fx-drift{from{transform:translate3d(0,0,0)}to{transform:translate3d(3vmax,-2vmax,0) rotate(4deg)}}
+body{background:var(--sea)}
+
+/* Parçacık katmanı ve uçan XP */
+.fx-layer{position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:60}
+.fx-xp{position:fixed;z-index:61;pointer-events:none;padding:4px 12px;border-radius:99px;background:#5ee6a8;color:#053321;font:700 15px/1.3 var(--font);box-shadow:0 6px 18px #0007;white-space:nowrap}
+.xpbar.xp-pulse{animation:fx-xppulse .7s ease-out}
+@keyframes fx-xppulse{0%{transform:scale(1)}30%{transform:scale(1.09)}100%{transform:scale(1)}}
+/* XP çubuğunda gezinen parıltı */
+.xpbar i{overflow:hidden}
+.xpbar i::after{content:"";position:absolute;inset:0;width:40%;background:linear-gradient(90deg,transparent,#ffffff55,transparent);transform:translateX(-120%);animation:fx-sheen 3.6s ease-in-out infinite}
+@keyframes fx-sheen{0%,55%{transform:translateX(-120%)}100%{transform:translateX(320%)}}
+
+/* Dalga */
+.fx-rip-host{overflow:hidden;isolation:isolate}
+.fx-rip{position:absolute;border-radius:50%;background:currentColor;pointer-events:none;transform:scale(0);opacity:0;z-index:0}
+
+/* Eğim: kart ışığı fareyi izler */
+.lvl,.atl-cta{transform:perspective(800px) rotateX(var(--rx,0)) rotateY(var(--ry,0)) translateY(var(--ty,0));transition:transform .35s cubic-bezier(.2,.8,.3,1),border-color .2s,box-shadow .3s;position:relative}
+.lvl.fx-tilting,.atl-cta.fx-tilting{transition:transform .08s linear,border-color .2s,box-shadow .3s;--ty:-4px}
+.lvl:not(.locked):hover{box-shadow:0 14px 34px #0006,0 0 0 1px #ff6b4a55}
+.lvl::after,.atl-cta::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;opacity:0;transition:opacity .3s;
+  background:radial-gradient(240px circle at var(--mx,50%) var(--my,50%),#ffffff14,transparent 60%)}
+.lvl.fx-tilting::after,.atl-cta.fx-tilting::after{opacity:1}
+
+/* Mevcut seviye kartı: nabız gibi atan altın halka */
+.lvl.current::before{content:"";position:absolute;inset:-2px;border-radius:17px;border:2px solid var(--gold);pointer-events:none;animation:fx-ring 2.2s ease-out infinite}
+@keyframes fx-ring{0%{transform:scale(1);opacity:.8}100%{transform:scale(1.06,1.12);opacity:0}}
+
+/* Kademeli giriş ve kaydırınca belirme */
+.fx-in{animation:fx-up .55s cubic-bezier(.2,.8,.3,1) both}
+@keyframes fx-up{from{opacity:0;transform:translateY(16px) scale(.98)}to{opacity:1;transform:none}}
+.fx-reveal{opacity:0;transform:translateY(22px);transition:opacity .6s ease,transform .6s cubic-bezier(.2,.8,.3,1)}
+.fx-reveal.fx-shown{opacity:1;transform:none}
+
+/* Sahne geçişi */
+.view.fx-enter{animation:fx-view .5s cubic-bezier(.2,.8,.3,1) both}
+@keyframes fx-view{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+
+/* Buton cilası */
+button.primary{box-shadow:0 6px 18px #ff6b4a33,inset 0 -2px 0 #0002}
+button.primary:hover{transform:translateY(-1px);box-shadow:0 10px 24px #ff6b4a4d,inset 0 -2px 0 #0002}
+button.primary:active{transform:translateY(1px) scale(.98)}
+.navlink{transition:transform .2s,background .2s,box-shadow .2s}
+.navlink:hover{transform:translateY(-1px);box-shadow:0 6px 18px #ff6b4a33}
+
+/* Toast: yaylı giriş */
+.toast{animation:fx-toast .45s cubic-bezier(.3,1.5,.5,1) both}
+@keyframes fx-toast{from{opacity:0;transform:translateY(18px) scale(.94)}to{opacity:1;transform:none}}
+
+/* Rütbe kutlaması */
+.fx-rank{position:fixed;inset:0;z-index:58;display:grid;place-items:center;background:#041c20b8;animation:fx-fade .3s ease both;cursor:pointer}
+.fx-rank.out{animation:fx-fadeout .35s ease both}
+.fx-rank-card{display:grid;justify-items:center;gap:6px;text-align:center;padding:28px 36px;border-radius:24px;background:var(--panel);border:2px solid var(--gold);box-shadow:0 24px 70px #000a;animation:fx-rankpop .6s cubic-bezier(.3,1.6,.5,1) both;max-width:min(420px,calc(100vw - 40px))}
+.fx-rank-card svg{width:84px;height:84px;animation:fx-spin 1.2s cubic-bezier(.2,.8,.3,1) both}
+.fx-rank-card small{color:var(--gold);font-weight:700;letter-spacing:.12em;text-transform:uppercase;font-size:12px}
+.fx-rank-card b{font-size:clamp(24px,5vw,34px);line-height:1.15}
+.fx-rank-card span{color:var(--muted)}
+@keyframes fx-fade{from{opacity:0}to{opacity:1}}
+@keyframes fx-fadeout{to{opacity:0}}
+@keyframes fx-rankpop{from{opacity:0;transform:scale(.6) translateY(30px)}to{opacity:1;transform:none}}
+@keyframes fx-spin{from{transform:rotate(-200deg) scale(.3)}to{transform:none}}
+
+/* Yıldız sayacı zıplaması */
+.stars-total.fx-bump{animation:fx-bump .6s cubic-bezier(.3,1.6,.5,1)}
+@keyframes fx-bump{0%{transform:scale(1)}40%{transform:scale(1.25)}100%{transform:scale(1)}}
+
+/* Animasyonları azalt */
+html.reduce *::before,html.reduce *::after{animation:none!important;transition:none!important}
+@media (prefers-reduced-motion:reduce){*::before,*::after{animation:none!important;transition:none!important}}
+html.reduce .fx-reveal,html.reduce .fx-in,.fx-reveal.fx-force{opacity:1!important;transform:none!important}
+
+/* Mobil üst bar: 1. satır marka + Ayarlar, 2. satır Atölye · rütbe · XP · yıldız */
+@media (max-width:640px){
+  .top{gap:8px 10px;padding:8px 14px}
+  .top .hud{display:contents}
+  .top .brand{order:0;flex:1 1 auto;font-size:18px}
+  .top #menuBtn{order:1;min-height:44px;padding:.4em .9em}
+  .top::before{content:"";order:2;flex-basis:100%;height:0}
+  .top .navlink{order:3;min-height:44px;padding:.35em .8em}
+  .top .rank{order:4;font-size:12px;line-height:1.15;max-width:84px}
+  .top .xpbar{order:5;flex:1 1 90px;width:auto;min-width:0}
+  .top .xpbar span{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 8px}
+  .top .stars-total{order:6;font-size:13px}
+}
+@media (max-width:420px){ .top .xpbar small{display:none} }
+.xpbar small{font-size:inherit;font-weight:inherit}
+.xpbar span{text-shadow:0 1px 2px #000a}

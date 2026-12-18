@@ -1,0 +1,197 @@
+/* fx-widgets: animasyonlu diyagramlar (js/widgets/diagram.js) ve mini etkileşimler (js/widgets/interact.js).
+   Yalnızca transform / opacity ve SVG stroke-dashoffset canlandırılır. "Animasyonları azalt" açıkken
+   app.css tüm CSS animasyonlarını kapatır; aşağıdaki temel (animasyonsuz) durumlar her zaman son hâli gösterir. */
+
+/* =================== Diyagram =================== */
+.diagram{position:relative;background:linear-gradient(180deg,#062a30 0%,#041c20 70%);box-shadow:0 14px 34px #0006,inset 0 1px 0 #ffffff0d}
+.diagram svg text{font-family:Rubik,system-ui,-apple-system,'Segoe UI',sans-serif}
+.diagram .dpk,.diagram .ring,.diagram .dbg{pointer-events:none}
+
+/* kenarlar */
+.diagram .dedge{transition:opacity .25s}
+.diagram .dedge .fl{stroke:#c4f5ec;opacity:0;stroke-dasharray:16 var(--gap);stroke-dashoffset:16;pointer-events:none}
+.diagram.d-vis.d-idle .dedge .fl{opacity:.5;animation:d-flow 3.6s cubic-bezier(.45,0,.55,1) infinite;animation-delay:calc(var(--k,0) * -.55s)}
+.diagram .dedge.on .ln{stroke-width:3}
+.diagram .dedge.on .fl,.diagram.d-vis.d-idle .dedge.on .fl{opacity:.8;stroke:#fff7e8;stroke-dasharray:5 11}
+.diagram.d-vis .dedge.on .fl{animation:d-ant .5s linear infinite}
+.diagram.d-vis .dedge.on.rev .fl{animation-direction:reverse}
+@keyframes d-flow{0%{stroke-dashoffset:16}55%,100%{stroke-dashoffset:var(--neg)}}
+@keyframes d-ant{from{stroke-dashoffset:16}to{stroke-dashoffset:0}}
+
+/* düğümler */
+.diagram .dnode{transition:opacity .25s}
+.diagram .dn,.diagram .ring{transform-box:fill-box;transform-origin:center}
+.diagram .dnode .glow{opacity:0;transition:opacity .4s}
+.diagram.d-vis.d-idle .dnode .glow{animation:d-breathe 5s ease-in-out infinite;animation-delay:calc(var(--i,0) * -.85s)}
+@keyframes d-breathe{0%,100%{opacity:0}50%{opacity:.5}}
+.diagram .dnode .tint{opacity:0;transition:opacity .3s}
+.diagram .dnode .ring{opacity:0}
+.diagram .dnode.on .glow{animation:none;opacity:1}
+.diagram .dnode.on .tint{opacity:.14}
+
+/* giriş: düğümler sırayla belirir, kenarlar kendini çizer */
+.diagram.d-pre .dn,.diagram.d-pre .dedge,.diagram.d-pre .dgroup{opacity:0}
+.diagram.d-in .dgroup{animation:d-fade .6s ease both}
+.diagram.d-in .dn{animation:d-pop .62s cubic-bezier(.3,1.45,.5,1) var(--d,0ms) both}
+.diagram.d-in .dedge .ln{stroke-dasharray:var(--len) var(--len);animation:d-draw .75s cubic-bezier(.45,0,.2,1) var(--d,0ms) both}
+/* kesikli kenarlar çizilmez, belirir (yoksa giriş bitince düz çizgiden kesikliye sıçrardı) */
+.diagram.d-in .dedge.dsh .ln{stroke-dasharray:6 6;animation:d-fade .5s ease calc(var(--d,0ms) + .2s) both}
+.diagram.d-in .dedge .ah,.diagram.d-in .dedge .dlbl{animation:d-fade .35s ease calc(var(--d,0ms) + .6s) both}
+.diagram.d-in .dedge .fl{visibility:hidden}
+@keyframes d-pop{from{opacity:0;transform:scale(.5) translateY(10px)}55%{opacity:1}to{opacity:1;transform:none}}
+@keyframes d-draw{from{stroke-dashoffset:var(--len)}to{stroke-dashoffset:0}}
+@keyframes d-fade{from{opacity:0}to{opacity:1}}
+
+/* üzerine gelince: bağlı olanlar öne çıkar */
+.diagram svg.d-focus .dnode:not(.hl):not(.nb){opacity:.3}
+.diagram svg.d-focus .dedge:not(.hl){opacity:.15}
+.diagram svg.d-focus .dedge.hl:not(.on) .ln{stroke:#6cc9be}
+.diagram svg.d-focus .dedge.hl:not(.on) .ah{fill:#6cc9be}
+.diagram svg.d-focus .dedge.hl .fl{opacity:.6}
+.diagram svg.d-focus .dnode.hl .glow{animation:none;opacity:1}
+.diagram svg.d-focus .dnode.hl .tint{opacity:.1}
+.diagram .dtip{position:absolute;left:0;top:0;z-index:3;pointer-events:none;max-width:min(260px,80%);padding:8px 12px;border-radius:12px;
+  background:#0d3b41f7;border:1px solid #3cc6b466;box-shadow:0 12px 28px #000a;font-size:13px;line-height:1.45;color:var(--sand);
+  opacity:0;transform:translateY(6px) scale(.96);transition:opacity .18s,transform .25s cubic-bezier(.2,.8,.3,1)}
+.diagram .dtip.below{transform:translateY(-6px) scale(.96)}
+.diagram .dtip.show{opacity:1;transform:none}
+.diagram .dtip b{display:block;color:var(--coral2);font-size:14px;margin-bottom:2px}
+.diagram .dtip span{color:var(--muted)}
+
+/* açıklama: metin + adım şeridi */
+.diagram .cap{display:grid;gap:8px;background:#041c20}
+.diagram .cap-t{min-height:3.1em}
+.diagram .cap-dots{display:flex;gap:5px}
+.diagram .cap-dots i{flex:1 1 0;max-width:56px;height:5px;border-radius:9px;background:#ffffff14;position:relative;overflow:hidden}
+.diagram .cap-dots i::after{content:"";position:absolute;inset:0;border-radius:inherit;background:var(--fc,#ff6b4a);opacity:.5;transform:scaleX(0);transform-origin:left;transition:transform .45s cubic-bezier(.2,.8,.3,1),opacity .3s}
+.diagram .cap-dots i.on::after{transform:none}
+.diagram .cap-dots i.cur::after{opacity:1}
+
+/* kontroller */
+.diagram .dctl{gap:8px;background:#041c20}
+.diagram .dctl .dbtn{display:inline-flex;align-items:center;gap:7px}
+.diagram .dctl svg.dbi{width:16px;height:16px;min-width:0;display:block;flex:none;overflow:visible}
+.diagram .d-play{font-weight:700;min-width:7.4em;justify-content:center}
+.diagram .d-play .dbi{color:var(--coral)}
+.diagram .d-play .dbi path,.diagram .d-play .dbi rect{fill:currentColor}
+.diagram .d-play .i-play,.diagram .d-play .i-pause{transform-box:fill-box;transform-origin:center;transition:transform .32s cubic-bezier(.3,1.5,.5,1),opacity .2s}
+.diagram .d-play .i-pause{opacity:0;transform:scale(.3) rotate(-90deg)}
+.diagram .d-play.is-on .i-play{opacity:0;transform:scale(.3) rotate(90deg)}
+.diagram .d-play.is-on .i-pause{opacity:1;transform:none}
+.diagram .d-play.is-on{background:#ff6b4a1a;color:var(--coral2);box-shadow:inset 0 0 0 1.5px #ff6b4a80}
+.diagram .i-rot{transform-box:fill-box;transform-origin:center}
+.diagram .dbtn .dbi{transition:transform .25s cubic-bezier(.3,1.5,.5,1)}
+.diagram .dbtn:hover:not(.d-play) .dbi{transform:translateX(2px)}
+.diagram .dctl .dflow[aria-pressed=true]{box-shadow:0 4px 14px #ff6b4a40}
+.diagram.d-playing{border-color:#ff6b4a55}
+
+/* =================== Mini etkileşimler =================== */
+.ix{position:relative;background:linear-gradient(160deg,#0c3a40 0%,#0a3238 55%,#08292e 100%);box-shadow:0 12px 30px #0005,inset 0 1px 0 #ffffff0d}
+.ix.solved{border-color:var(--good)}
+.ix .ixhead{min-height:30px}
+.ix .ix-ico{display:inline-grid;place-items:center;width:30px;height:30px;border-radius:10px;background:#3cc6b41f;flex:none}
+.ix .ix-title{flex:1 1 auto}
+.ix .ix-stamp{margin-left:auto;display:inline-flex;align-items:center;gap:6px;padding:4px 12px 4px 6px;border-radius:99px;border:2px solid var(--good);
+  color:var(--good);font-size:13px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;background:#5ee6a814;opacity:0;visibility:hidden;flex:none}
+.ix.solved .ix-stamp{opacity:1;visibility:visible;transform:rotate(-6deg)}
+.ix .ix-stamp svg{width:22px;height:22px}
+.ix .ix-stamp circle{fill:var(--good)}
+.ix .ix-stamp path{fill:none;stroke:#053321;stroke-width:2.8;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:1}
+.ix.solved .ix-stamp path{animation:ix-draw .45s .25s ease-out both}
+@keyframes ix-draw{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+
+/* işaretler (✓ / ×) çizilerek gelir */
+.ix .ix-mark{width:22px;height:22px;flex:none;margin-left:auto;overflow:visible}
+.ix .ix-mark path{fill:none;stroke-width:3;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:1;animation:ix-draw .35s ease-out both}
+.ix .ix-mark path+path{animation-delay:.12s}
+.ix .ix-mark.ok path{stroke:var(--good)}
+.ix .ix-mark.no path{stroke:var(--bad)}
+
+/* seçenekler */
+.ix .ix-ch{counter-reset:ixo}
+.ix .ix-ch .opt{display:flex;align-items:center;gap:12px;padding:.55em .9em .55em .6em;border-radius:14px;line-height:1.35;transition:transform .2s cubic-bezier(.2,.8,.3,1)}
+.ix .ix-ch .opt::before{counter-increment:ixo;content:counter(ixo,upper-alpha);flex:none;display:grid;place-items:center;width:30px;height:30px;border-radius:9px;
+  background:#041c2099;color:var(--coral2);font-weight:700;font-size:14px;transition:transform .25s cubic-bezier(.3,1.5,.5,1)}
+.ix .ix-ch .opt:not(:disabled):hover{transform:translateY(-2px);box-shadow:0 8px 20px #0005,inset 0 0 0 1px #ffb19955}
+.ix .ix-ch .opt:not(:disabled):hover::before{transform:scale(1.1)}
+.ix .ix-ch .opt:not(:disabled):active{transform:translateY(0) scale(.985)}
+.ix .ix-ch .opt.right{opacity:1;box-shadow:inset 0 0 24px #5ee6a826}
+.ix .ix-ch .opt.right::before{background:var(--good);color:#053321}
+.ix .ix-ch .opt.wrong{opacity:.7}
+.ix .ix-ch .opt.wrong::before{background:var(--bad);color:#3a0510}
+.ix .ix-ch .opt:disabled:not(.right):not(.wrong){opacity:.4}
+
+/* geri bildirim */
+.ix .fb{border:1px solid transparent;background:#00000033}
+.ix .fb.ok{background:linear-gradient(90deg,#5ee6a81f,#00000026 60%);border-color:#5ee6a833;border-left:4px solid var(--good)}
+.ix .fb.no{background:linear-gradient(90deg,#ff5d731a,#00000026 60%);border-color:#ff5d7333;border-left:4px solid var(--bad)}
+.ix .fb.ok b{color:var(--good)} .ix .fb.no b{color:#ff8c9b}
+
+/* sıralama */
+.ix .olist{counter-reset:none}
+.ix .olist li{position:relative;padding:4px 6px 4px 8px;border-radius:14px}
+.ix .olist li > b{display:grid;place-items:center;flex:none;min-width:30px;height:30px;border-radius:9px;background:#041c2099;color:var(--coral2);font-size:14px}
+.ix .olist li:hover{background:#155760}
+.ix .olist li button{background:#0d3b41;border-radius:10px;transition:transform .15s}
+.ix .olist li button:not(:disabled):hover{background:#1b6670;transform:translateY(-1px)}
+.ix .olist li.dragging{opacity:.35}
+.ix .olist li::after{content:"";position:absolute;left:10px;right:10px;top:-5px;height:3px;border-radius:3px;background:var(--gold);opacity:0;transform:scaleX(.4);transition:opacity .15s,transform .2s;pointer-events:none}
+.ix .olist li.over::after{opacity:1;transform:none}
+.ix .olist li::before{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 2px var(--gold),0 0 18px #ffd16633;opacity:0;pointer-events:none}
+.ix .olist li.moved::before{animation:ix-flash .65s ease-out}
+@keyframes ix-flash{0%{opacity:.9}100%{opacity:0}}
+.ix .olist li.right{background:#5ee6a814} .ix .olist li.wrong{background:#ff5d7314}
+.ix .olist li.right > b{background:var(--good);color:#053321} .ix .olist li.wrong > b{background:var(--bad);color:#3a0510}
+/* işaret numara rozetinin köşesine oturur: satır genişliği değişmez, metin kaymaz */
+.ix .olist li > .ix-mark{position:absolute;left:0;top:calc(50% - 26px);box-sizing:border-box;width:18px;height:18px;margin:0;padding:2px;border-radius:50%;background:#041c20;box-shadow:0 0 0 1.5px currentColor;pointer-events:none}
+.ix .olist li > .ix-mark.ok{color:var(--good)} .ix .olist li > .ix-mark.no{color:var(--bad)}
+.ix .olist li > .ix-mark path{stroke-width:3.4}
+
+/* kartlar ve kutular */
+.ix .ix-pool:empty::before{content:"Tüm kartlar yerleşti.";color:var(--muted);font-size:14px;padding:8px 6px;align-self:center}
+.ix .pool{gap:8px}
+.ix .pool:not(:empty),.ix .ix-pool{min-height:52px;padding:6px;border-radius:14px;background:#00000022}
+.ix .token{position:relative;display:inline-flex;align-items:center;gap:6px;box-shadow:0 3px 0 #041c20,0 6px 14px #0003;transition:transform .2s cubic-bezier(.2,.8,.3,1)}
+.ix .token:not(:disabled):hover{transform:translateY(-2px)}
+.ix .token.sel{transform:translateY(-4px) scale(1.04);background:#1a5a62;box-shadow:0 3px 0 #041c20,0 10px 22px #0006,0 0 0 3px #ffd16633}
+.ix .token.right{background:#5ee6a81a} .ix .token.wrong{background:#ff5d731a}
+.ix .token .ix-mark{width:18px;height:18px;margin-left:2px}
+.ix .bucket{position:relative;background:#041c2055}
+.ix .bucket h4{display:flex;align-items:center;gap:6px}
+.ix .bucket h4::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--coral2);flex:none}
+.ix .bucket > .token{margin:3px}
+.ix .bucket::after{content:"";position:absolute;inset:-1.5px;border-radius:inherit;border:2px dashed var(--gold);opacity:0;pointer-events:none;transition:opacity .2s}
+.ix.ix-armed .bucket{cursor:pointer}
+.ix.ix-armed .bucket::after{opacity:.75;animation:ix-armed 1.4s ease-in-out infinite}
+.ix.ix-armed .bucket:hover{background:#ffd16612}
+@keyframes ix-armed{0%,100%{opacity:.35}50%{opacity:.9}}
+
+/* eşleştirme */
+.ix .matchrow{position:relative;padding:6px 8px;border-radius:14px;background:#00000022}
+.ix .matchrow > b{display:flex;align-items:center;gap:8px}
+.ix .matchrow > b::after{content:"";flex:1 1 auto;min-width:10px;height:2px;border-radius:2px;background:linear-gradient(90deg,#1f5a60,#3cc6b4);opacity:.35;transform-origin:left;transform:scaleX(.3);transition:transform .35s cubic-bezier(.2,.8,.3,1),opacity .3s}
+.ix .matchrow.filled > b::after{transform:none;opacity:.9}
+.ix .matchrow select{cursor:pointer}
+.ix .matchrow.ok{background:#5ee6a814} .ix .matchrow.bad{background:#ff5d7314}
+.ix .matchrow.ok > b::after{background:var(--good)} .ix .matchrow.bad > b::after{background:var(--bad)}
+.ix .matchrow > b .ix-mark{order:-1;margin:0;width:20px;height:20px}
+@media(max-width:520px){
+  .ix{padding:14px 12px}
+  .ix .matchrow{grid-template-columns:minmax(0,1fr)}
+  .ix .matchrow > b::after{display:none}
+  .ix .ix-stamp{font-size:12px;padding:3px 10px 3px 5px}
+}
+
+/* Dar ekranda yatay kayan diyagram: kenar gölgeleri ve "kaydır" ipucu */
+.diagram{position:relative}
+.diagram .dhint{display:none}
+.diagram.can-scroll .dhint{display:block;position:absolute;right:10px;top:calc(var(--dg-t,0px) + 10px);z-index:3;pointer-events:none;padding:3px 10px;border-radius:99px;background:#041c20e6;border:1px solid var(--line);color:var(--sand);font-size:12px;font-weight:600;transition:opacity .3s;animation:dg-nudge 1.6s ease-in-out 3}
+.diagram.can-scroll:not(.at-start) .dhint{opacity:0}
+.diagram.can-scroll .dscroll{-webkit-mask-image:none}
+.diagram.can-scroll::after{content:"";position:absolute;top:var(--dg-t,0);right:0;width:28px;height:var(--dg-h,60%);pointer-events:none;background:linear-gradient(90deg,transparent,#041c20cc);border-radius:0 16px 0 0;transition:opacity .3s}
+.diagram.can-scroll.at-end::after{opacity:0}
+@keyframes dg-nudge{0%,100%{transform:translateX(0)}50%{transform:translateX(5px)}}
+/* Eşleştirme: uzun seçimin tam metni seçicinin altında */
+.ix .matchrow .mpick{grid-column:1/-1;color:var(--muted);font-size:13px;line-height:1.35;padding:0 4px 2px;animation:fx-up .3s ease both}
+.ix .matchrow .mpick[hidden]{display:none}
+.ix .matchrow.ok .mpick{color:var(--good)} .ix .matchrow.bad .mpick{color:var(--bad)}

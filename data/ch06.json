@@ -1,0 +1,1008 @@
+{
+  "id": 6,
+  "title_en": "Design A Key-Value Store",
+  "title_tr": "Anahtar Kasası: Dağıtık Key-Value Deposu",
+  "tagline": "Bu level'ın sonunda Dynamo/Cassandra tarzı, yüksek erişilebilir ve ayarlanabilir tutarlılığa sahip dağıtık bir key-value store'u bileşen bileşen tasarlayıp her kararı CAP, quorum ve hata senaryolarıyla savunabileceksin.",
+  "story": "Hoş geldin Baş Mimar! Hızla büyüyen oyun platformu 'Pixelada', oyuncu profillerini ve oturum verilerini tek bir sunucudaki hash table'da tutuyordu; bellek doldu, sunucu her gece terliyor. Senden milyarlarca anahtarı onlarca sunucuya yayan, bir veri merkezi karardığında bile cevap vermeye devam eden bir 'Anahtar Kasası' kurman bekleniyor. Ama dikkat: ağ bölünmeleri, çakışan yazmalar ve sessizce ölen node'lar kapıda bekliyor.",
+  "builds_on": [
+    "ch05 consistent-hashing / hash ring: Veriyi node'lara bölmek ve node ekle-çıkarda az veri taşımak için doğrudan bu level'da yeniden kullanılıyor.",
+    "ch05 virtual-nodes: Heterojen kapasiteli sunuculara kapasiteleriyle orantılı yük vermek ve replika seçerken aynı fiziksel sunucuyu iki kez seçmemek için gerekli.",
+    "ch01 sql-vs-nosql: Key-value store, NoSQL ailesinin en sade üyesi; ilişkisel olmayan veritabanı fikri ch01'de tanıtılmıştı.",
+    "ch01 db-replication & multi-datacenter: Veriyi birden çok sunucuya ve veri merkezine kopyalayarak erişilebilirlik ve dayanıklılık sağlama fikrinin dağıtık KV versiyonunu kuruyoruz.",
+    "ch01 cache-tier: Yazma/okuma yolundaki memory cache ve 'sık kullanılanı bellekte, kalanı diskte tut' fikri ch01'deki cache mantığının devamı.",
+    "ch01 single-point-of-failure: Mimarideki her node'un eşit sorumluluk taşıması, SPOF'u ortadan kaldırma hedefinin uygulaması.",
+    "ch02 latency-numbers: Bellek erişiminin diskten çok daha hızlı olması, write path'te önce memory cache'e yazılmasının ve read path'te önce belleğe bakılmasının nedeni."
+  ],
+  "concepts": [
+    {
+      "id": "kv-basics",
+      "name": "Key-value store — anahtar-değer deposu",
+      "explain": "Key-value store, her kaydı benzersiz bir anahtar (key) ile ona bağlı bir değer (value) çifti olarak saklayan, ilişkisel olmayan bir veritabanıdır. Değere yalnızca anahtar üzerinden ulaşılır; tablo, join veya şema yoktur. Anahtar düz metin (ör. last_logged_in_at) ya da hash'lenmiş bir değer (ör. 253DDEC4) olabilir ve performans için kısa anahtarlar tercih edilir. Değer bir string, liste veya nesne olabilir; sistem çoğunlukla değerin içine bakmaz, onu opak bir kutu gibi saklar. Dynamo, Memcached ve Redis bu modelin bilinen örnekleridir. Bu level'da tasarlayacağımız sistemin API'si yalnızca iki işlemden oluşur: put(key, value) ve get(key).",
+      "key_points": [
+        "Anahtar benzersiz olmak zorunda; değere anahtarla erişilir",
+        "Kısa anahtar = daha iyi performans",
+        "Anahtar: düz metin ya da hash; değer: string, liste, nesne…",
+        "Değer genelde opak nesne olarak saklanır",
+        "API: put(key, value) ve get(key)",
+        "Örnek veri: 145 → john, 147 → bob, 160 → Julia"
+      ],
+      "analogy": "Otoparktaki vale sistemi gibi: sana bir fiş numarası (key) verilir, arabanı (value) sadece o numarayla geri alırsın; vale arabanın içinde ne olduğuyla ilgilenmez.",
+      "visual": "Ekranda bir dolap duvarı: her dolabın üzerinde anahtar etiketi (145, 147, 160), içinde kapalı kutular (john, bob, Julia). put animasyonunda kutu dolaba girer ve kilitlenir; get animasyonunda doğru etiketli dolap parlar ve kutu açılmadan dışarı kayar. Öğrenci değerin içinin hiç açılmadığını (opak) fark etmeli."
+    },
+    {
+      "id": "kv-requirements",
+      "name": "Design scope — tasarım kapsamı ve hedefler",
+      "explain": "Mükemmel bir tasarım yoktur; her tasarım okuma, yazma ve bellek kullanımı arasında ve ayrıca tutarlılık ile erişilebilirlik arasında bir denge kurar. Bu bölümde hedeflenen sistemin özellikleri net: her key-value çifti küçük (10 KB'tan az), ama toplam veri devasa olabilir. Sistem arızalar sırasında bile hızlı cevap vermeli (yüksek erişilebilirlik), büyük veri setine göre büyüyebilmeli (yüksek ölçeklenebilirlik) ve trafiğe göre sunucu ekleme/çıkarma otomatik olmalı. Tutarlılık seviyesi ayarlanabilir olmalı ve gecikme düşük kalmalı. Bu liste, ilerideki her bileşen seçiminin gerekçesidir.",
+      "key_points": [
+        "Çift boyutu < 10 KB",
+        "Büyük veri saklayabilme",
+        "Yüksek erişilebilirlik: arızada bile hızlı yanıt",
+        "Yüksek ölçeklenebilirlik ve otomatik ölçekleme",
+        "Tunable consistency (ayarlanabilir tutarlılık)",
+        "Düşük gecikme",
+        "Temel ödünleşimler: okuma–yazma–bellek ve tutarlılık–erişilebilirlik"
+      ],
+      "analogy": "Bir araba tasarlarken hem süper hızlı, hem çok yakıt cimrisi, hem de 9 kişilik olamazsın; önce hangi özelliklerin şart olduğunu yazarsın, sonra motoru ona göre seçersin.",
+      "visual": "Yedi hedef kartı ekranın üstünde rozet olarak durur. Level ilerledikçe her teknik (consistent hashing, replication, quorum…) açıldığında ilgili rozete bir ışık hattı bağlanır; level sonunda tüm rozetler yanmış olmalı."
+    },
+    {
+      "id": "single-server-kv",
+      "name": "Single server key-value store — tek sunuculu depo",
+      "explain": "En basit yaklaşım tüm çiftleri tek bir sunucuda, bellekte duran bir hash table'da tutmaktır; bellek erişimi çok hızlı olduğu için bu cazip görünür. Sorun şu ki her şeyi belleğe sığdırmak alan kısıtı yüzünden çoğu zaman imkânsızdır. İki iyileştirme yapılabilir: veriyi sıkıştırmak ve yalnızca sık kullanılan veriyi bellekte tutup geri kalanını diske koymak. Ancak bu hilelerle bile tek sunucu kapasitesine çabucak dayanır. Büyük veri için dağıtık bir key-value store şarttır.",
+      "key_points": [
+        "Bellekte hash table: basit ve hızlı",
+        "Kısıt: bellek alanı sınırlı",
+        "İyileştirme 1: data compression",
+        "İyileştirme 2: sıcak veri bellekte, kalanı diskte",
+        "Sonuç: tek sunucu hızla tavana vurur → dağıtık tasarım gerekir"
+      ],
+      "analogy": "Tek bir çekmeceye tüm evrakı tıkıştırmak gibi: önce kâğıtları katlarsın (sıkıştırma), az kullanılanları bodruma taşırsın (disk), ama sonunda yine yeni dolaplar almak zorunda kalırsın.",
+      "visual": "Tek bir sunucu kutusunun içinde dolmaya başlayan bir bellek çubuğu. 'Sıkıştır' butonu blokları küçültür, 'Soğuk veriyi diske at' butonu soluk blokları alt kata kaydırır; ama veri akışı sürdükçe çubuk yine kırmızıya döner ve ekranda 'Dağıt!' uyarısı belirir."
+    },
+    {
+      "id": "distributed-hash-table",
+      "name": "Distributed key-value store / distributed hash table (DHT) — dağıtık hash tablosu",
+      "explain": "Dağıtık key-value store, key-value çiftlerini çok sayıda sunucuya yayan bir sistemdir ve bu yüzden distributed hash table olarak da anılır. Mantık tek sunucudaki hash table ile aynıdır, ama tablo parçalara bölünüp farklı makinelere dağıtılmıştır. Böyle bir sistem tasarlarken ilk anlaşılması gereken şey CAP teoremidir, çünkü veri birden çok makinede durunca ağ sorunları kaçınılmaz hale gelir. Bu level'ın geri kalanındaki tüm teknikler, bu dağıtık tablonun düzgün, erişilebilir ve tutarlı çalışmasını sağlamak içindir.",
+      "key_points": [
+        "Çiftler birçok sunucuya dağıtılır",
+        "Diğer adı: distributed hash table",
+        "Tasarımın başlangıç noktası: CAP teoremi"
+      ],
+      "analogy": "Tek bir dev kütüphane yerine şehrin her mahallesinde şube kütüphaneleri: hangi kitabın hangi şubede olduğunu bilen bir kural varsa sistem tek kütüphane gibi çalışır.",
+      "visual": "Tek sunucudaki hash table'ın kovaları animasyonla koparılıp halka şeklinde dizilmiş birden çok sunucuya uçar. Öğrenci aynı get(key) çağrısının artık bir ağ üzerinden doğru sunucuya gittiğini görür."
+    },
+    {
+      "id": "cap-theorem",
+      "name": "CAP theorem — Tutarlılık, Erişilebilirlik, Bölünme Toleransı",
+      "explain": "CAP teoremi, dağıtık bir sistemin şu üç garantiden en fazla ikisini aynı anda sağlayabileceğini söyler. Consistency (tutarlılık): hangi node'a bağlanırsa bağlansın tüm istemciler aynı anda aynı veriyi görür. Availability (erişilebilirlik): bazı node'lar çökmüş olsa bile veri isteyen her istemci bir yanıt alır. Partition tolerance (bölünme toleransı): iki node arasındaki iletişim koptuğunda (partition) sistem çalışmayı sürdürür. Üçünden birini feda etmeden diğer ikisini garanti edemezsin. Bu teorem, tasarıma başlarken 'hangi garantiyi öne alıyorum?' sorusunu açıkça sormaya zorlar.",
+      "key_points": [
+        "C: herkes aynı anda aynı veriyi görür",
+        "A: node'lar çökse de her istek yanıt alır",
+        "P: node'lar arası iletişim kopsa da sistem çalışır",
+        "Üçünden en fazla ikisi aynı anda garanti edilebilir"
+      ],
+      "analogy": "Üç kardeşin ortak bir alışveriş listesi var ve telefonlar çekmiyor (partition). Ya biri listeye bir şey eklemek istediğinde 'herkese ulaşana kadar bekle' dersin (tutarlılık), ya da herkes kendi kopyasına yazar, eve dönünce birleştirirsiniz (erişilebilirlik). İkisini birden yapamazsın.",
+      "visual": "Köşelerinde C, A, P yazan bir üçgen (Figure 6-1 benzeri). Öğrenci iki köşeyi seçtiğinde aradaki kenar parlar ve üçüncü köşe soluklaşır: C+P → 'CP', A+P → 'AP', C+A → 'CA (gerçek dünyada yok)' etiketi çıkar."
+    },
+    {
+      "id": "cp-ap-ca",
+      "name": "CP, AP ve CA sistemler — key-value store sınıfları",
+      "explain": "Key-value store'lar desteklediği iki CAP özelliğine göre sınıflanır. CP sistemler tutarlılık ve bölünme toleransını korur, erişilebilirliği feda eder. AP sistemler erişilebilirlik ve bölünme toleransını korur, tutarlılıktan ödün verir. CA sistemler ise tutarlılık ve erişilebilirliği korumak için bölünme toleransından vazgeçer; fakat ağ arızası kaçınılmaz olduğundan dağıtık bir sistem bölünmeye dayanmak zorundadır. Bu yüzden gerçek dünyada CA bir dağıtık sistem var olamaz ve pratik seçim aslında CP ile AP arasındadır.",
+      "key_points": [
+        "CP: tutarlı ama bölünmede erişilemeyebilir",
+        "AP: hep yanıt verir ama bayat veri dönebilir",
+        "CA: gerçek dağıtık sistemlerde mümkün değil, çünkü ağ arızası kaçınılmaz",
+        "Gerçek seçim: bölünme anında C mi, A mı?"
+      ],
+      "analogy": "Yağmur yağacak (partition) kesin; soru şu: şemsiyeyi açıp yavaş mı yürürsün (CP, güvenli ama yavaş/kapalı), yoksa ıslanmayı göze alıp koşar mısın (AP, hızlı ama 'ıslak' veri)? 'Hiç yağmur yağmayacak' diye plan yapmak (CA) gerçekçi değil.",
+      "visual": "Üç sınıf kartı; CA kartı öğrenci üzerine geldiğinde çatlayıp kırılır ve 'ağ arızası kaçınılmaz' notu belirir. CP ve AP kartları partition simülasyonuna bağlanan iki ayrı düğme olur."
+    },
+    {
+      "id": "partition-scenario",
+      "name": "Partition senaryosu — ideal dünya vs gerçek dünya",
+      "explain": "Somut düşünelim: bir kayıt üç replikada (n1, n2, n3) tutuluyor. Ağın hiç kopmadığı hayali bir dünyada n1'e gelen yazma kendiliğinden n2 ve n3'e de ulaşır; hem herkes aynı veriyi görür hem de herkes cevap alır. Gerçek dünyada ise bağlantı kopmaları kaçınılmazdır. Diyelim n3, n1 ve n2 ile konuşamaz hâle geldi: n1/n2'ye yapılan yazmalar n3'e varamaz, n3'e düşmüş ama henüz yayılmamış bir yazma varsa da n1 ve n2 eski veriyle kalır. Bu noktada bir taraf seçmek zorundasın. Tutarlılığı seçersen (CP) üç replika yeniden hizalanana kadar n1 ve n2'ye yazmayı durdurursun; sistem o süre boyunca hizmet veremez. Güncel bakiyeyi göstermek zorunda olan bir banka tam olarak bunu yapar ve emin olamadığı anda hata döner. Erişilebilirliği seçersen (AP) okumalar eski veri dönme pahasına cevaplanmaya devam eder, n1 ve n2 yazmaları kabul eder ve bağlantı geri geldiğinde değişiklikler n3'e aktarılır. Hangi tarafın seçileceği kullanım senaryosuna bağlıdır ve mülakatçıyla açıkça konuşulmalıdır.",
+      "key_points": [
+        "İdeal: partition yok → C ve A birlikte",
+        "Gerçek: n3 koptu → seçim zorunlu",
+        "CP: n1/n2'ye yazma bloklanır, hata döner (banka bakiyesi örneği)",
+        "AP: okuma/yazma devam, bayat veri riski, sonradan n3'e senkron",
+        "Doğru CAP seçimi kullanım senaryosuna göre mülakatçıyla tartışılmalı"
+      ],
+      "analogy": "Bir bankanın şubeleri arasındaki hat kesildiğinde: CP bankası 'şu an bakiyenizi kesin gösteremiyoruz, işlem yapılamaz' der; AP bankası 'işleminizi aldık' der ama başka şubede bakiye bir süre eski görünebilir.",
+      "visual": "Üçgen şeklinde n1, n2, n3 silindirleri ve aralarında veri akan çizgiler (Figure 6-2/6-3). 'Bölünme oluştur' butonuyla n3'e giden hatlar kırmızı X olur. CP modunda n1/n2'ye gelen yazma paketleri duvara çarpıp 'ERROR' balonu çıkarır; AP modunda paketler kabul edilir, n3'teki değer gri (bayat) renge döner; 'Ağı onar' butonuyla bekleyen paketler n3'e akıp rengi günceller."
+    },
+    {
+      "id": "data-partition",
+      "name": "Data partition with consistent hashing — veriyi bölmek",
+      "explain": "Büyük uygulamalarda tüm veri tek sunucuya sığmaz, bu yüzden veriyi küçük partition'lara bölüp birden çok sunucuda saklarız. Burada iki zorluk vardır: veriyi sunuculara eşit dağıtmak ve node eklenip çıkarıldığında taşınan veriyi en aza indirmek. Chapter 5'teki consistent hashing ikisini birden çözer: sunucular (s0…s7) bir hash ring üzerine yerleştirilir, anahtar da aynı ring'e hash'lenir ve saat yönünde ilerlerken karşılaşılan ilk sunucuda saklanır; örneğin key0, s1'e düşer. Bu yaklaşımın iki büyük artısı vardır: yüke göre sunucular otomatik eklenip çıkarılabilir (automatic scaling) ve her sunucunun virtual node sayısı kapasitesiyle orantılı tutulabilir, böylece güçlü sunucular daha çok veri alır (heterogeneity).",
+      "key_points": [
+        "Zorluk 1: veriyi eşit dağıtmak",
+        "Zorluk 2: node ekle/çıkar sırasında minimum veri taşımak",
+        "Kural: anahtarı ring'e hash'le, saat yönünde ilk sunucu sahibidir",
+        "Artı: automatic scaling",
+        "Artı: heterogeneity — kapasiteyle orantılı virtual node sayısı"
+      ],
+      "analogy": "Dairesel bir koşu pistine dizilmiş su istasyonları: her koşucu (key) bulunduğu noktadan saat yönünde koşup ilk gördüğü istasyondan su alır. Yeni istasyon eklemek sadece komşu bölgedeki koşucuları etkiler.",
+      "visual": "Üzerinde s0–s7 olan 2D/3D bir halka (Figure 6-4). Anahtar bir ışık topu olarak halkaya düşer, saat yönünde kayar ve s1'e çarpınca yerleşir. Büyük kapasiteli bir sunucuya tıklandığında halkada onun renginde daha fazla virtual node belirir ve sahip olduğu yay uzunluğu artar."
+    },
+    {
+      "id": "data-replication",
+      "name": "Data replication — N kopya ile çoğaltma",
+      "explain": "Yüksek erişilebilirlik ve güvenilirlik için her veri N sunucuya asenkron olarak kopyalanır; N ayarlanabilir bir parametredir. Hangi N sunucunun seçileceği basit bir kuralla belirlenir: anahtar ring'de bir konuma eşlendikten sonra saat yönünde yürünür ve karşılaşılan ilk N sunucu kopyaları tutar. N = 3 iken key0 s1, s2 ve s3'e kopyalanır. Virtual node kullanıldığında ring'deki ilk N node aslında N'den az fiziksel sunucuya ait olabilir; bunu önlemek için yürürken yalnızca benzersiz fiziksel sunucular seçilir. Ayrıca aynı veri merkezindeki node'lar elektrik kesintisi, ağ sorunu veya doğal afet gibi nedenlerle birlikte çökebileceğinden replikalar farklı veri merkezlerine konur ve veri merkezleri yüksek hızlı ağlarla bağlanır.",
+      "key_points": [
+        "N ayarlanabilir; kopyalama asenkron",
+        "Saat yönünde ilk N sunucu → replika listesi (N=3: key0 → s1, s2, s3)",
+        "Virtual node tuzağı: aynı fiziksel sunucuyu iki kez sayma, benzersiz olanları seç",
+        "Replikaları farklı veri merkezlerine yay: aynı DC'deki node'lar birlikte çökebilir"
+      ],
+      "analogy": "Önemli bir belgenin üç fotokopisini aynı çekmeceye değil, üç farklı binadaki kasalara koymak gibi; ve 'üç kasa' derken aynı bankanın aynı şubesindeki üç gözü saymamak gerekir.",
+      "visual": "Halkada key0 düştüğü noktadan saat yönünde ilerleyen bir ışık yılanı ilk üç benzersiz sunucuyu (s1, s2, s3) boyar. Virtual node modunda yılan aynı renkteki ikinci vnode'un üzerinden 'atla' efektiyle geçer. Sunucular veri merkezi renklerine göre gruplanmış; bir DC'yi karartınca replikaların hâlâ başka DC'lerde yaşadığı görülür."
+    },
+    {
+      "id": "quorum-consensus",
+      "name": "Quorum consensus (N, W, R) — çoğunluk uzlaşısı",
+      "explain": "Veri birden çok replikadayken okuma ve yazmaların tutarlı olması için quorum consensus kullanılır. N replika sayısıdır; W, bir yazmanın başarılı sayılması için kaç replikadan onay (ack) gerektiğini; R, bir okumanın başarılı sayılması için en az kaç replikadan yanıt beklenmesi gerektiğini belirtir. İstemci ile node'lar arasında proxy görevi gören bir coordinator bu sayımı yapar. W = 1 verinin tek sunucuya yazıldığı anlamına gelmez: veri yine s0, s1, s2'ye kopyalanır, ama coordinator ilk onayı (ör. s1'den) aldığı anda yazmayı başarılı sayar ve diğerlerini beklemez. W + R > N olduğunda yazma kümesiyle okuma kümesi en az bir node'da kesişir; o ortak node en güncel veriyi taşıdığı için güçlü tutarlılık garanti edilir.",
+      "key_points": [
+        "N = replika sayısı",
+        "W = başarılı yazma için gereken ack sayısı",
+        "R = başarılı okuma için beklenen yanıt sayısı",
+        "Coordinator = istemci ile node'lar arası proxy",
+        "W=1 ≠ 'tek sunucuya yazıldı'; sadece 1 ack beklenir",
+        "W + R > N → en az bir ortak node → strong consistency"
+      ],
+      "analogy": "Üç hakemli bir maç (N=3): golün geçerli sayılması için kaç hakemin 'gol' demesi gerektiğini (W) ve sonucu sorarken kaç hakeme danışacağını (R) sen belirlersin. 2 hakem onaylar, sen de 2 hakeme sorarsan, en az biri golü kesin görmüştür.",
+      "visual": "Coordinator ortada, N replika çevresinde. Yazma isteği tüm replikalara ok olarak gider; ack'ler farklı hızlarda geri döner. Üstte 'W sayacı' doluyor; W'ye ulaşınca istemciye yeşil 'OK' gider, geç gelen ack'ler soluk geçer. Okumada R kümesi mavi, son yazma kümesi turuncu halka ile çizilir; W+R>N olduğunda iki halkanın kesişimindeki node parlayarak 'en güncel veri burada' der."
+    },
+    {
+      "id": "nwr-tuning",
+      "name": "N, W, R ayarı — latency ile tutarlılık arasındaki düğme",
+      "explain": "W, R ve N'nin ayarı tipik bir gecikme–tutarlılık ödünleşimidir. W = 1 veya R = 1 ise coordinator herhangi bir replikadan tek yanıt beklediği için işlem hızlı döner. W veya R 1'den büyükse tutarlılık iyileşir, ama coordinator gereken sayıdaki yanıtın en yavaşını beklemek zorunda kaldığı için sorgu yavaşlar. Hazır reçeteler: R = 1 ve W = N hızlı okuma için; W = 1 ve R = N hızlı yazma için optimize eder. W + R > N güçlü tutarlılık garanti eder ve yaygın ayar N = 3, W = R = 2'dir. W + R ≤ N ise güçlü tutarlılık garanti edilmez. İhtiyaca göre bu üç sayı kurcalanarak istenen tutarlılık seviyesine ulaşılır.",
+      "key_points": [
+        "W veya R = 1 → o işlem tek yanıtla hızlı döner (güçlü tutarlılık için diğer taraf N olmalı)",
+        "W veya R > 1 → daha tutarlı ama en yavaş replikayı beklersin",
+        "R=1, W=N → hızlı okuma",
+        "W=1, R=N → hızlı yazma",
+        "W+R>N → strong consistency (genelde N=3, W=R=2)",
+        "W+R≤N → strong consistency garanti değil"
+      ],
+      "analogy": "Grup sohbetinde bir karar için: herkesin 'tamam' demesini beklersen (W=N) yazmak yavaş, ama sonra kime sorsan doğru cevabı alırsın (R=1 yeter). Tek kişinin onayıyla karar alırsan (W=1) hızlısın, ama doğruyu öğrenmek için herkese sorman gerekir (R=N).",
+      "visual": "Üç slider (N, W, R) ve iki gösterge: 'Gecikme' saati ve 'Tutarlılık' kalkanı. Slider değiştikçe replika ikonları yazma/okuma için renklenir; W+R>N olduğunda kalkan altın rengine döner, değilse çatlar. Önceden tanımlı reçete düğmeleri (Hızlı Okuma, Hızlı Yazma, Dengeli 3-2-2) slider'ları animasyonla doğru değerlere çeker."
+    },
+    {
+      "id": "consistency-models",
+      "name": "Consistency models — strong, weak, eventual",
+      "explain": "Tutarlılık modeli, bir okumanın ne kadar 'taze' veri görmeyi garanti ettiğini anlatır ve bir yelpaze hâlinde düşünülür. Yelpazenin bir ucunda güçlü tutarlılık vardır: okuma her zaman en son tamamlanmış yazmayı yansıtır, istemci geride kalmış bir değerle asla karşılaşmaz. Zayıf tutarlılıkta ise bir yazmadan sonraki okumalar yeni değeri hemen göremeyebilir. Nihai tutarlılık (eventual consistency) zayıf tutarlılığın özel bir hâlidir: yeni yazma gelmezse güncellemeler zamanla tüm kopyalara yayılır ve hepsi aynı değere oturur. Güçlü tutarlılık çoğunlukla, bir yazma tüm kopyalarca onaylanana kadar yeni işlemleri bekletmekle sağlanır; bu bekletme, her koşulda cevap vermesi beklenen bir sistemle çelişir. Bu nedenle Dynamo ve Cassandra nihai tutarlılığı seçer ve bölüm de bu depo için aynısını önerir. Bedeli şudur: eşzamanlı yazmalar sisteme birbiriyle çelişen değerler sokabilir ve bunları okuyup uzlaştırma işi istemciye düşer; bu da sürümleme (versioning) ihtiyacını doğurur.",
+      "key_points": [
+        "Strong: istemci asla bayat veri görmez",
+        "Weak: sonraki okuma güncel olmayabilir",
+        "Eventual: zamanla tüm replikalar aynılaşır (weak'in özel hali)",
+        "Strong genelde bloklayarak sağlanır → erişilebilirliğe zarar",
+        "Önerilen: eventual consistency (Dynamo, Cassandra)",
+        "Çakışan değerler istemci tarafından uzlaştırılır → versioning gerekir"
+      ],
+      "analogy": "Bir haber sitesinin manşeti: strong modelde herkes aynı saniyede aynı manşeti görür; eventual modelde bazı okurlar birkaç saniye eski manşeti görebilir ama sonunda herkesinki güncellenir.",
+      "visual": "Bir zaman çizelgesinde bir yazma olayı ve ardından üç farklı replikadan okuma yapan istemciler. Strong modunda okumalar yazma bitene kadar 'bekle' kilidiyle durur; eventual modunda bazı okumalar eski renkte döner, güncelleme dalgası replikalara yayıldıkça tüm renkler aynı tona yakınsar."
+    },
+    {
+      "id": "versioning-conflict",
+      "name": "Versioning — çakışma nasıl doğar?",
+      "explain": "Replikasyon erişilebilirlik kazandırır ama replikalar arasında tutarsızlık yaratır. Versioning, her veri değişikliğini yeni ve değiştirilemez (immutable) bir sürüm olarak ele almaktır. Örnek: n1 ve n2'de name = john değeri var; server 1 ve server 2 get(name) ile aynı değeri okur. Sonra aynı anda server 1 değeri johnSanFrancisco, server 2 ise johnNewYork yapar; artık v1 ve v2 adlı iki çakışan sürüm vardır. Orijinal değer göz ardı edilebilir çünkü iki değişiklik de ona dayanıyordu, ama son iki sürüm arasındaki çakışmayı çözmenin bariz bir yolu yoktur. Bu yüzden çakışmayı tespit edip uzlaştırabilen bir sürümleme sistemi gerekir: vector clock.",
+      "key_points": [
+        "Her değişiklik = yeni immutable versiyon",
+        "Eşzamanlı yazmalar çakışan sürümler (v1, v2) üretir",
+        "Ortak atadan gelen sürümlerden hangisinin doğru olduğu kendiliğinden belli değil",
+        "Çözüm: çakışmayı tespit eden versioning → vector clock"
+      ],
+      "analogy": "İki kişi aynı belgenin aynı sürümünü indirip aynı paragrafı farklı şekilde düzenleyip geri yükler; sistem hangisinin 'doğru' olduğunu bilemez, sadece iki farklı düzenleme olduğunu fark edebilir.",
+      "visual": "İki sunucu ve iki replika (Figure 6-7/6-8). Önce iki get oku 'john' döner; sonra aynı anda iki put oku gider ve replikalardaki etiketler kırmızıya dönüp farklı değerler gösterir. Aralarında şimşek ikonlu bir 'CONFLICT' rozeti belirir."
+    },
+    {
+      "id": "vector-clock",
+      "name": "Vector clock — [sunucu, sürüm] sayaçları",
+      "explain": "Vector clock, bir veri öğesine iliştirilmiş [sunucu, sürüm] çiftleri listesidir ve bir sürümün diğerinden önce mi, sonra mı geldiğini ya da onunla çakışıp çakışmadığını anlamaya yarar. D([S1, v1], [S2, v2], …) biçiminde yazılır. D, Si sunucusuna yazıldığında: [Si, vi] varsa vi bir artırılır, yoksa yeni bir [Si, 1] girdisi eklenir. Karşılaştırma kuralı: Y'deki her katılımcının sayacı X'tekinden büyük veya eşitse X, Y'nin atasıdır ve çakışma yoktur. Y'de, X'tekinden küçük sayaca sahip herhangi bir katılımcı varsa (ve tersi de geçerliyse) ikisi kardeştir, yani çakışma vardır; çakışma istemci tarafından çözülüp tekrar yazılır. İki dezavantajı vardır: çakışma çözme mantığı istemciye yüklenir ve çift listesi hızla büyüyebilir; bunun için bir uzunluk eşiği konur ve aşılınca en eski çiftler silinir. Bu kırpma ata-torun ilişkisini her zaman doğru belirleyememeye yol açabilir, ama Dynamo makalesine göre Amazon bunu üretimde sorun olarak yaşamamış, bu yüzden çoğu şirket için kabul edilebilir.",
+      "key_points": [
+        "Kayıt: D([S1,v1], [S2,v2], …)",
+        "Si'ye yazma: varsa vi++, yoksa [Si,1] ekle",
+        "X ata ise: Y'nin tüm sayaçları ≥ X'inkiler → çakışma yok",
+        "Bir yönde küçük, diğer yönde büyük sayaç varsa → sibling (çakışma)",
+        "Eksi 1: istemci çakışma çözme mantığı yazmak zorunda",
+        "Eksi 2: liste büyür → eşik + en eski çiftleri sil (nadiren uzlaştırma verimsizliği)"
+      ],
+      "analogy": "Bir aile tarifi defteri: her düzenleyen kişi kendi satırındaki sayacı bir artırır. İki kuzen aynı tarifi ayrı ayrı değiştirirse, defterlerde birinde 'Ayşe:1', diğerinde 'Mehmet:1' olur; ikisi de diğerini kapsamadığı için büyükanne iki tarifi masaya koyup birleştirmek zorunda kalır.",
+      "visual": "Figure 6-9 benzeri bir sürüm ağacı: D1([Sx,1]) → D2([Sx,2]) → ikiye ayrılır: D3([Sx,2],[Sy,1]) ve D4([Sx,2],[Sz,1]) → birleşip D5([Sx,3],[Sy,1],[Sz,1]). Her düğümde sayaçlar küçük sütun grafikler olarak gösterilir; iki sürüm karşılaştırılırken sütunlar yan yana dizilir, hepsi ≥ ise yeşil ok (ata), karışıksa kırmızı şimşek (çakışma)."
+    },
+    {
+      "id": "failure-detection-gossip",
+      "name": "Failure detection & gossip protocol — arıza tespiti ve dedikodu protokolü",
+      "explain": "Büyük ölçekte arızalar kaçınılmaz ve sıradandır. Dağıtık sistemde bir sunucuyu, başka bir sunucu öyle dedi diye ölü ilan etmek yetersizdir; genelde en az iki bağımsız bilgi kaynağı gerekir. En düz çözüm all-to-all multicasting'dir (herkes herkese mesaj atar), ama çok sunuculu sistemde verimsizdir. Daha iyi yol, gossip protocol gibi merkeziyetsiz yöntemlerdir: her node, üye kimlikleri ve heartbeat sayaçlarından oluşan bir membership list tutar; her node kendi sayacını periyodik olarak artırır ve heartbeat'lerini rastgele seçtiği birkaç node'a yollar, onlar da başka node'lara yayar. Heartbeat alan node listesini en güncel bilgiyle günceller. Bir üyenin sayacı önceden belirlenmiş süreden uzun süre artmazsa üye çevrimdışı sayılır. Örnekte s0, s2'nin sayacının uzun süredir artmadığını fark eder, bu bilgiyi rastgele node'lara yayar; diğer node'lar da doğrulayınca s2 down olarak işaretlenir ve bu bilgi herkese yayılır.",
+      "key_points": [
+        "Tek bir sunucunun iddiası yetmez: en az 2 bağımsız kaynak",
+        "All-to-all multicast: basit ama çok node'da verimsiz",
+        "Gossip: membership list (member ID + heartbeat counter)",
+        "Her node sayacını artırır ve rastgele node'lara yayar",
+        "Sayaç belirli süre artmazsa → offline",
+        "Merkeziyetsiz: tek bir gözetmene bağlı değil"
+      ],
+      "analogy": "Mahalle dedikodusu: kimse herkese tek tek telefon etmez; birkaç komşuya anlatırsın, onlar başkalarına. Bakkal amca birkaç gündür dükkânı açmadıysa bunu birden çok komşu doğrulayınca 'bakkal tatile çıkmış' bilgisi tüm mahalleye yayılır.",
+      "visual": "Halkada s0–s5 node'ları; her birinin yanında küçük bir membership tablosu (member ID, heartbeat, zaman). Her tick'te sayaçlar artar ve rastgele seçilen hedeflere 'kalp' partikülleri uçar. s2'yi öldürünce s2'nin satırı s0'ın tablosunda donar (ör. 9908, 11:58:02), kırmızıya döner; ikinci bir node da doğrulayınca s2 üzerinde X belirir ve 'down' bilgisi dalga halinde yayılır. Karşılaştırma modu: all-to-all multicast'te mesaj sayısı n² gibi patlayan bir sayaçla gösterilir."
+    },
+    {
+      "id": "sloppy-quorum-hinted-handoff",
+      "name": "Sloppy quorum & hinted handoff — geçici arızaları idare etmek",
+      "explain": "Gossip ile arıza tespit edildikten sonra erişilebilirliği korumak gerekir. Strict quorum yaklaşımında replika listesindeki node'lar cevap veremeyince okuma ve yazmalar bloklanabilir. Sloppy quorum bu katılığı gevşetir: quorum şartını zorla dayatmak yerine, hash ring üzerindeki ilk W sağlıklı sunucuyu yazma için, ilk R sağlıklı sunucuyu okuma için seçer; çevrimdışı sunucular yok sayılır. Bir sunucu ağ ya da donanım arızası yüzünden erişilemezse başka bir sunucu istekleri geçici olarak üstlenir. Çöken sunucu geri geldiğinde değişiklikler ona geri itilir ve tutarlılık sağlanır; buna hinted handoff denir. Örnekte s2 erişilemez olduğu için okuma ve yazmaları geçici olarak s3 karşılar, s2 dönünce s3 veriyi ona devreder.",
+      "key_points": [
+        "Strict quorum: arızada işlemler bloklanabilir",
+        "Sloppy quorum: ring'deki ilk W/R sağlıklı sunucu seçilir, çevrimdışılar atlanır",
+        "Hinted handoff: yedek sunucu veriyi geçici tutar, asıl sahip dönünce geri verir",
+        "Amaç: geçici arızalarda erişilebilirliği artırmak"
+      ],
+      "analogy": "Komşun tatildeyken kargosunu sen teslim alırsın (üzerine 'bu Ayşe'nin' notu yapıştırarak); o dönünce paketi kapısına bırakırsın.",
+      "visual": "Figure 6-12 benzeri ring: coordinator s0 ve s1'e put(key1, val1) yollar ve ACK alır; s2'ye giden ok kırmızı X ile kesilir. Sloppy modunda ok saat yönünde s3'e kayar, s3'te üzerine 's2 için' ipucu (hint) etiketi olan bir paket belirir. s2 yeniden yeşillenince paket s3'ten s2'ye uçar ve etiket kaybolur."
+    },
+    {
+      "id": "anti-entropy-merkle",
+      "name": "Anti-entropy & Merkle tree — kalıcı arızalarda senkronizasyon",
+      "explain": "Hinted handoff geçici arızalar içindir; bir replika kalıcı olarak kaybolursa replikaları senkron tutmak için anti-entropy protokolü uygulanır. Anti-entropy, replikalardaki her veri parçasını karşılaştırıp her replikayı en yeni sürüme getirmektir. Tutarsızlığı bulmak ve taşınan veri miktarını en aza indirmek için Merkle tree (hash tree) kullanılır: yaprak olmayan her düğüm, çocuklarının hash'leriyle etiketlenir. Kurulum dört adımdır: anahtar uzayı kovalara bölünür (örnekte 1–12 arası anahtarlar 4 kovaya; kovalar ağacın derinliğini sınırlamak için kök seviyesi düğüm görevi görür), her kovadaki her anahtar aynı tekdüze hash yöntemiyle hash'lenir, her kova için tek bir hash düğümü oluşturulur ve ağaç çocukların hash'leri hesaplanarak köke kadar yukarı kurulur. İki ağaç karşılaştırılırken önce kök hash'lere bakılır; eşitse iki sunucu aynı veriye sahiptir. Değilse önce sol çocuk, sonra sağ çocuk hash'leri karşılaştırılır ve ağaçta aşağı inilerek senkron olmayan kovalar bulunur; yalnızca o kovalar senkronlanır. Böylece taşınması gereken veri, replikaların içerdiği toplam veriyle değil, aralarındaki farkla orantılı olur. Gerçek sistemlerde kovalar büyüktür; örneğin 1 milyar anahtar için 1 milyon kova, yani kova başına 1000 anahtar.",
+      "key_points": [
+        "Geçici arıza → hinted handoff; kalıcı arıza → anti-entropy",
+        "Merkle tree: iç düğüm = çocuk hash'lerinin hash'i",
+        "Kurulum: kovalara böl → anahtarları hash'le → kova başına hash → köke kadar hash",
+        "Karşılaştırma: kökten başla, farklı dallara in, sadece farklı kovaları senkronla",
+        "Transfer ∝ fark miktarı, toplam veri değil",
+        "Örnek ölçek: 1B anahtar / 1M kova = kova başına 1000 anahtar"
+      ],
+      "analogy": "İki kütüphanenin envanterini karşılaştırmak: kitap kitap saymak yerine önce bina toplamını, sonra katları, sonra rafları karşılaştırırsın; sadece sayısı tutmayan rafa inip o rafı düzeltirsin.",
+      "visual": "İki yan yana Merkle ağacı (server 1 ve server 2). Kovalar: [1,2,3], [5,6], [7,8,9], [10,11,12]; anahtar 8 server 2'de eksik. Ağaçlar alttan yukarı adım adım inşa edilir (yapraklar → kova hash'leri 3310, 7425, 9186/2647, 1578 → ara düğümler 6052 ve 8834/5219 → kök 4470/7903; sayılar oyuna özgü örnek değerlerdir). Karşılaştırma animasyonunda bir tarayıcı ışığı köklerden başlar, eşit düğümlerde yeşil tik, farklılarda kırmızı yanıp sönme; sadece üçüncü kova senkron oku ile aktarılır ve aktarılan veri sayacı küçük kalır."
+    },
+    {
+      "id": "datacenter-outage",
+      "name": "Handling data center outage — veri merkezi kesintisi",
+      "explain": "Bir veri merkezi elektrik kesintisi, ağ kesintisi ya da doğal afet yüzünden tamamen devre dışı kalabilir. Buna dayanıklı bir sistem için veriyi birden çok veri merkezine replike etmek kritiktir. Böylece bir veri merkezi tamamen çevrimdışı olsa bile kullanıcılar veriye diğer veri merkezleri üzerinden erişmeye devam eder. Bu, replikaları farklı veri merkezlerine yerleştirme kararının arıza tarafındaki karşılığıdır.",
+      "key_points": [
+        "Nedenler: elektrik, ağ, doğal afet",
+        "Çözüm: cross-data center replication",
+        "Bir DC tamamen gitse de veri diğer DC'lerden servis edilir"
+      ],
+      "analogy": "Aile fotoğraflarını hem evde hem başka şehirdeki akrabanda saklamak: ev su bassa da fotoğraflar kaybolmaz.",
+      "visual": "3D sahnede üç veri merkezi binası; her birinde aynı anahtarın kopyası parlayan küp olarak duruyor. Bir binaya 'yıldırım' tıklandığında karanlığa gömülür, istemci istekleri kesintisiz diğer binalara yönlenir."
+    },
+    {
+      "id": "kv-architecture",
+      "name": "System architecture — coordinator'lı merkeziyetsiz ring",
+      "explain": "Tüm parçalar birleşince mimari şöyle görünür: istemciler sistemle yalnızca get(key) ve put(key, value) API'leri üzerinden konuşur. Coordinator, istemci ile depo arasında proxy görevi gören bir node'dur; örneğin istemcinin okuma/yazma isteği n6'ya gelir, n6 bunu anahtarın replikaları olan n0, n1, n2'ye iletir ve yanıtları toplayıp istemciye döner. Node'lar consistent hashing ile bir ring'e dağıtılmıştır. Sistem tamamen merkeziyetsizdir, bu yüzden node ekleme/taşıma otomatik yapılabilir; veri birden çok node'a replike edilir ve her node aynı sorumlulukları taşıdığı için single point of failure yoktur. Merkeziyetsiz tasarım yüzünden her node pek çok görev üstlenir: client API, failure detection, conflict resolution, failure repair mekanizması, replication ve storage engine gibi.",
+      "key_points": [
+        "API: get(key), put(key, value)",
+        "Coordinator: istemci ile node'lar arasında proxy",
+        "Node'lar consistent hashing ring'inde",
+        "Tamamen merkeziyetsiz → otomatik ekle/taşı",
+        "Veri çok node'a replike",
+        "Her node eşit sorumlu → SPOF yok",
+        "Her node'un görevleri: client API, failure detection, conflict resolution, failure repair, replication, storage engine",
+        "Bölümdeki bileşenler büyük ölçüde üç popüler sistemden esinlenir: Dynamo, Cassandra ve BigTable"
+      ],
+      "analogy": "Her çalışanın hem kasiyerlik, hem depo, hem müşteri hizmetleri yapabildiği bir dükkân: biri hastalanınca dükkân kapanmaz, çünkü 'tek patron' yok.",
+      "visual": "Figure 6-17 benzeri ring: n0–n7; istemciden n6'ya okuma/yazma oku, n6 'coordinator' tacı takar ve n0, n1, n2'ye (mavi) istek okları, onlardan kesikli yanıt okları döner. Herhangi bir node'a tıklayınca açılır bir 'node içi' görünüm (Figure 6-18): içinde Client API, Failure detection, Conflict resolution, Failure repair mechanism, Replication, Storage engine modülleri."
+    },
+    {
+      "id": "write-path",
+      "name": "Write path — commit log, memory cache, SSTable",
+      "explain": "Bir yazma isteği ilgili node'a ulaştığında (Cassandra mimarisinden esinlenen akış) önce commit log dosyasına kalıcı olarak yazılır; bu, çökme halinde veriyi kurtarmanın güvencesidir. Ardından veri memory cache'e kaydedilir. Memory cache dolduğunda ya da önceden belirlenmiş bir eşiğe ulaştığında veri diske, SSTable'a flush edilir. SSTable (sorted-string table), sıralanmış <key, value> çiftlerinden oluşan bir listedir.",
+      "key_points": [
+        "1) Commit log'a yaz (diskte, kalıcılık)",
+        "2) Memory cache'e yaz",
+        "3) Cache dolunca/eşikte → SSTable'a flush",
+        "SSTable = sıralı <key, value> listesi",
+        "Tasarım Cassandra mimarisine dayanıyor"
+      ],
+      "analogy": "Bir garson önce siparişi deftere yazar (commit log), sonra aklında tutup mutfağa söyler (memory cache); aklındaki siparişler belli bir sayıya ulaşınca onları alfabetik sıraya dizip arşiv dosyasına geçirir (SSTable flush).",
+      "visual": "Sunucu kutusu ikiye bölünmüş: üstte MEMORY, altta DISK (Figure 6-19). Yazma paketi önce aşağıya Commit log silindirine iz bırakır (1), sonra yukarıda Memory cache kutusuna girer (2). Cache doluluk çubuğu eşiği geçince bloklar sıralanarak aşağıdaki SSTables ızgarasına yeni bir kare olarak düşer (3)."
+    },
+    {
+      "id": "read-path-bloom",
+      "name": "Read path & Bloom filter — okuma yolu",
+      "explain": "Okuma isteği ilgili node'a geldiğinde önce verinin memory cache'te olup olmadığına bakılır; varsa doğrudan istemciye döner. Bellekte yoksa veri diskten getirilir; ama çok sayıda SSTable olabileceği için anahtarın hangisinde olduğunu verimli şekilde bulmak gerekir. Bunun için yaygın olarak Bloom filter kullanılır: anahtarı hangi SSTable'ların içeriyor olabileceğini söyler. Akış: bellek kontrolü, yoksa bloom filter, bloom filter'ın işaret ettiği SSTable'lar sonucu döner, sonuç istemciye iletilir.",
+      "key_points": [
+        "1) Memory cache'e bak; varsa hemen dön",
+        "2) Yoksa bloom filter'a sor",
+        "3) Bloom filter, anahtarı içerebilecek SSTable'ları gösterir",
+        "4) SSTable'lar sonucu döner",
+        "5) Sonuç istemciye gider",
+        "Bloom filter = gereksiz disk aramalarını önleyen hızlı ön eleme"
+      ],
+      "analogy": "Bir kitabı ararken önce masana bakarsın (cache); yoksa kütüphanenin katalog kartlarına (bloom filter) bakıp sadece 'olabilir' denen raflara gidersin, tüm rafları tek tek dolaşmazsın.",
+      "visual": "Figure 6-20/6-21 benzeri sunucu kesiti. Cache-hit modunda okuma oku memory cache'ten sekip istemciye döner. Cache-miss modunda ok aşağı Bloom filter kutusuna iner; bloom filter SSTable ızgarasındaki sadece birkaç kareyi vurgular (diğerleri sönük); vurgulanan karelerden Result data kutusuna veri akar ve kesikli okla istemciye döner. Adım numaraları 1–5 sırayla yanar."
+    },
+    {
+      "id": "kv-summary-table",
+      "name": "Goal → Technique özet tablosu",
+      "explain": "Bölüm, öğrendiğin her hedefi bir teknikle eşleyen bir özetle kapanır. Büyük veri saklamak için consistent hashing ile yük sunuculara yayılır. Okumalarda yüksek erişilebilirlik için data replication ve çoklu veri merkezi kurulumu kullanılır. Yazmalarda yüksek erişilebilirlik için versioning ve vector clock ile çakışma çözümü kullanılır. Dataset partition, incremental scalability ve heterogeneity'nin üçü de consistent hashing ile sağlanır. Tunable consistency quorum consensus ile, geçici arızalar sloppy quorum ve hinted handoff ile, kalıcı arızalar Merkle tree ile, veri merkezi kesintisi ise cross-data center replication ile çözülür. Mülakatta bu tabloyu akılda tutmak, her gereksinime hızlıca bir çözüm eşlemeni sağlar.",
+      "key_points": [
+        "Büyük veri → consistent hashing",
+        "Okuma erişilebilirliği → replication + multi-DC",
+        "Yazma erişilebilirliği → versioning + vector clocks",
+        "Partition / incremental scalability / heterogeneity → consistent hashing",
+        "Tunable consistency → quorum consensus",
+        "Geçici arıza → sloppy quorum + hinted handoff",
+        "Kalıcı arıza → Merkle tree",
+        "DC kesintisi → cross-DC replication"
+      ],
+      "analogy": "Bir RPG karakterinin yetenek ağacı: her düşman tipine (problem) karşı hangi büyüyü (teknik) kullanacağını bilen oyuncu boss savaşını kazanır.",
+      "visual": "Level sonu 'yetenek ağacı' ekranı: solda problem kartları, sağda teknik kartları; öğrenci eşleştirdikçe aralarına parlayan bağ çizgisi çekilir ve level başındaki hedef rozetleri bir bir yanar."
+    }
+  ],
+  "flows": [
+    {
+      "name": "Write path (tek node içinde)",
+      "steps": [
+        "İstemci put(key, value) isteğini coordinator üzerinden anahtarın replikası olan node'a yollar",
+        "Node isteği önce diskteki commit log dosyasına kalıcı olarak yazar",
+        "Node veriyi memory cache'e kaydeder",
+        "Memory cache dolduğunda veya eşik aşıldığında veri sıralı biçimde diskteki SSTable'a flush edilir"
+      ]
+    },
+    {
+      "name": "Read path (tek node içinde)",
+      "steps": [
+        "Okuma isteği ilgili node'a gelir; node önce memory cache'e bakar",
+        "Cache'te varsa sonuç doğrudan istemciye döner (cache hit)",
+        "Yoksa node bloom filter'ı kontrol eder",
+        "Bloom filter anahtarı içerebilecek SSTable'ları belirler",
+        "Bu SSTable'lar sonuç verisini döner",
+        "Sonuç istemciye iletilir"
+      ]
+    },
+    {
+      "name": "Dağıtık yazma (coordinator + quorum)",
+      "steps": [
+        "İstemci put(key, value) isteğini bir node'a gönderir; bu node coordinator olur",
+        "Coordinator anahtarı hash ring'e eşler ve saat yönünde ilk N benzersiz fiziksel sunucuyu replika listesi olarak seçer",
+        "Coordinator yazmayı N replikanın hepsine iletir",
+        "Coordinator W ack aldığı anda istemciye başarı döner; kalan replikalar asenkron yetişir",
+        "Bir replika erişilemezse (sloppy quorum) ring'deki sonraki sağlıklı sunucu yazmayı hint ile geçici olarak üstlenir"
+      ]
+    },
+    {
+      "name": "Dağıtık okuma (coordinator + quorum)",
+      "steps": [
+        "İstemci get(key) isteğini coordinator'a gönderir",
+        "Coordinator isteği anahtarın replikalarına iletir",
+        "Coordinator en az R replikadan yanıt bekler",
+        "Yanıtlardaki vector clock'lar karşılaştırılır: biri diğerinin atasıysa en yeni sürüm döner; kardeş sürümler varsa hepsi istemciye uzlaştırma için verilir",
+        "İstemci çakışmayı çözer ve sonucu tekrar yazar (yeni vector clock ile)"
+      ]
+    },
+    {
+      "name": "Gossip ile arıza tespiti",
+      "steps": [
+        "Her node kendi heartbeat sayacını periyodik olarak artırır",
+        "Her node membership list'ini rastgele seçilmiş birkaç node'a yollar; onlar da başkalarına yayar",
+        "Alıcı node'lar listelerini daha yüksek sayaçlarla günceller",
+        "s0, s2'nin sayacının uzun süredir artmadığını fark eder ve bunu rastgele node'lara yayar",
+        "Diğer node'lar da doğrulayınca s2 down olarak işaretlenir ve bilgi tüm kümeye yayılır"
+      ]
+    },
+    {
+      "name": "Hinted handoff",
+      "steps": [
+        "Gossip, s2'nin erişilemediğini tespit eder",
+        "Coordinator sloppy quorum ile s2 yerine ring'deki sonraki sağlıklı sunucu s3'ü seçer",
+        "s3, s2'ye ait okuma/yazmaları geçici olarak işler ve verinin s2'ye ait olduğunu not eder",
+        "s2 tekrar çevrimiçi olunca s3 bu veriyi s2'ye devreder"
+      ]
+    },
+    {
+      "name": "Merkle tree ile anti-entropy",
+      "steps": [
+        "Anahtar uzayı kovalara bölünür (örnekte 1–12 → 4 kova)",
+        "Her kovadaki her anahtar tekdüze bir hash yöntemiyle hash'lenir",
+        "Her kova için tek bir hash düğümü oluşturulur",
+        "Çocuk hash'lerinden köke kadar ağaç kurulur",
+        "İki replikanın kök hash'leri karşılaştırılır; eşitse veri aynıdır",
+        "Farklıysa önce sol, sonra sağ çocuklar karşılaştırılarak aşağı inilir",
+        "Sadece farklı çıkan kovalar senkronlanır"
+      ]
+    }
+  ],
+  "numbers": [
+    {
+      "label": "Key-value çifti boyutu",
+      "value": "< 10 KB",
+      "note": "Küçük çiftler; tasarım kapsamının bir parçası."
+    },
+    {
+      "label": "Örnek ring",
+      "value": "8 sunucu: s0 … s7; key0 → s1",
+      "note": "Consistent hashing'de anahtar saat yönünde ilk sunucuya gider."
+    },
+    {
+      "label": "Replika seçimi örneği",
+      "value": "N = 3 → key0, s1, s2, s3'te saklanır",
+      "note": "Saat yönünde ilk N benzersiz sunucu."
+    },
+    {
+      "label": "Strong consistency koşulu",
+      "value": "W + R > N",
+      "note": "Okuma ve yazma kümeleri en az bir node'da kesişir."
+    },
+    {
+      "label": "Tipik quorum ayarı",
+      "value": "N = 3, W = R = 2",
+      "note": "2 + 2 > 3; dengeli gecikme ve güçlü tutarlılık."
+    },
+    {
+      "label": "Hızlı okuma reçetesi",
+      "value": "R = 1, W = N",
+      "note": "Yazma tüm replikaların ack’ini bekler, okuma tek yanıtla döner."
+    },
+    {
+      "label": "Hızlı yazma reçetesi",
+      "value": "W = 1, R = N",
+      "note": "Yazma tek ack ile döner, okuma tüm replikaları bekler."
+    },
+    {
+      "label": "Garanti olmayan durum",
+      "value": "W + R ≤ N",
+      "note": "Strong consistency garanti edilmez."
+    },
+    {
+      "label": "Arıza ilanı için bilgi kaynağı",
+      "value": "En az 2 bağımsız kaynak",
+      "note": "Tek bir sunucunun iddiası yeterli değil."
+    },
+    {
+      "label": "Merkle örneği",
+      "value": "Anahtar uzayı 1–12, 4 kova",
+      "note": "Ağaç derinliği kovalarla sınırlanır."
+    },
+    {
+      "label": "Gerçekçi Merkle kova boyutu",
+      "value": "1.000.000.000 anahtar / 1.000.000 kova = kova başına 1000 anahtar",
+      "note": "Kova büyük olduğu için ağaç sığ kalır; sadece farklı kovalar taşınır."
+    },
+    {
+      "label": "Vector clock örneği",
+      "value": "D1([Sx,1]) → D2([Sx,2]) → D3([Sx,2],[Sy,1]) ve D4([Sx,2],[Sz,1]) → D5([Sx,3],[Sy,1],[Sz,1])",
+      "note": "Çatallanma ve istemci tarafı birleştirme."
+    }
+  ],
+  "tradeoffs": [
+    {
+      "topic": "Partition anında: tutarlılık mı, erişilebilirlik mi?",
+      "options": [
+        {
+          "name": "CP",
+          "pros": [
+            "İstemci asla tutarsız veri görmez",
+            "Bakiye gibi kritik veriler için güvenli"
+          ],
+          "cons": [
+            "Partition boyunca yazmalar bloklanır, hata döner",
+            "Sistem erişilemez hale gelebilir"
+          ]
+        },
+        {
+          "name": "AP",
+          "pros": [
+            "Okuma ve yazmalar devam eder",
+            "Yüksek erişilebilirlik"
+          ],
+          "cons": [
+            "Bayat veri dönebilir",
+            "Partition sonrası senkron ve çakışma çözümü gerekir"
+          ]
+        },
+        {
+          "name": "CA",
+          "pros": [
+            "Teoride hem tutarlı hem erişilebilir"
+          ],
+          "cons": [
+            "Ağ arızası kaçınılmaz olduğundan gerçek dağıtık sistemde var olamaz"
+          ]
+        }
+      ],
+      "verdict": "Banka gibi güncel verinin şart olduğu yerde CP; sürekli yanıt vermenin daha değerli olduğu yerde AP. Bu bölümdeki key-value store yüksek erişilebilirlik hedeflediği için AP + eventual consistency yolunu seçiyor. Seçimi mülakatçıyla kullanım senaryosu üzerinden tartış."
+    },
+    {
+      "topic": "W ve R değerleri: hız mı, tutarlılık mı?",
+      "options": [
+        {
+          "name": "W=1 veya R=1",
+          "pros": [
+            "Coordinator tek yanıt bekler, çok hızlı"
+          ],
+          "cons": [
+            "Tek başına güçlü tutarlılık sağlamaz"
+          ]
+        },
+        {
+          "name": "W, R > 1 (W+R>N)",
+          "pros": [
+            "Güçlü tutarlılık garantisi (örn. 3-2-2)"
+          ],
+          "cons": [
+            "Gereken yanıtların en yavaşını beklemek gerekir → yüksek gecikme"
+          ]
+        },
+        {
+          "name": "R=1, W=N",
+          "pros": [
+            "Okuma çok hızlı"
+          ],
+          "cons": [
+            "Yazma tüm replikaları bekler"
+          ]
+        },
+        {
+          "name": "W=1, R=N",
+          "pros": [
+            "Yazma çok hızlı"
+          ],
+          "cons": [
+            "Okuma tüm replikaları bekler"
+          ]
+        }
+      ],
+      "verdict": "Okuma ağırlıklı iş yükünde R=1/W=N, yazma ağırlıklıda W=1/R=N; güçlü tutarlılık gerekirse W+R>N (genelde N=3, W=R=2)."
+    },
+    {
+      "topic": "Tutarlılık modeli",
+      "options": [
+        {
+          "name": "Strong consistency",
+          "pros": [
+            "İstemci asla eski veri görmez"
+          ],
+          "cons": [
+            "Replikalar anlaşana dek işlemler bloklanır, yüksek erişilebilirliğe uymaz"
+          ]
+        },
+        {
+          "name": "Eventual consistency",
+          "pros": [
+            "Bloklamaz, yüksek erişilebilir",
+            "Dynamo ve Cassandra'nın tercihi"
+          ],
+          "cons": [
+            "Geçici tutarsızlık",
+            "Çakışan değerleri istemci uzlaştırmak zorunda"
+          ]
+        }
+      ],
+      "verdict": "Bu tasarım için önerilen: eventual consistency + vector clock ile çakışma çözümü."
+    },
+    {
+      "topic": "Vector clock kullanmak",
+      "options": [
+        {
+          "name": "Vector clock",
+          "pros": [
+            "Ata/torun ve çakışma ilişkisini tespit eder",
+            "Yazmalarda yüksek erişilebilirliği mümkün kılar"
+          ],
+          "cons": [
+            "Çakışma çözme mantığı istemciye yük",
+            "[sunucu, sürüm] listesi hızla büyüyebilir"
+          ]
+        },
+        {
+          "name": "Uzunluk eşiği + en eski çiftleri silme",
+          "pros": [
+            "Liste boyutu kontrol altında"
+          ],
+          "cons": [
+            "Ata/torun ilişkisi her zaman doğru belirlenemez → uzlaştırma verimsizliği"
+          ]
+        }
+      ],
+      "verdict": "Eşikli vector clock çoğu şirket için kabul edilebilir; Dynamo makalesine göre Amazon bu sorunu üretimde yaşamamış."
+    },
+    {
+      "topic": "Arıza tespiti yöntemi",
+      "options": [
+        {
+          "name": "All-to-all multicasting",
+          "pros": [
+            "Basit, anlaşılır"
+          ],
+          "cons": [
+            "Çok sunuculu sistemde verimsiz"
+          ]
+        },
+        {
+          "name": "Gossip protocol",
+          "pros": [
+            "Merkeziyetsiz",
+            "Büyük kümelerde ölçeklenir"
+          ],
+          "cons": [
+            "Bilginin yayılması birkaç tur sürer (heartbeat periyoduna bağlı)"
+          ]
+        }
+      ],
+      "verdict": "Büyük kümelerde gossip protocol tercih edilir."
+    },
+    {
+      "topic": "Geçici arızada quorum yaklaşımı",
+      "options": [
+        {
+          "name": "Strict quorum",
+          "pros": [
+            "Quorum kuralı katı uygulanır"
+          ],
+          "cons": [
+            "Replika düşünce okuma/yazmalar bloklanabilir"
+          ]
+        },
+        {
+          "name": "Sloppy quorum + hinted handoff",
+          "pros": [
+            "İlk W/R sağlıklı sunucu kullanılır, erişilebilirlik artar",
+            "Asıl sahip dönünce veri geri verilir"
+          ],
+          "cons": [
+            "Quorum şartı zorla dayatılmadığı için geçici olarak sahip olmayan node'lar veri tutar"
+          ]
+        }
+      ],
+      "verdict": "Yüksek erişilebilirlik hedefinde sloppy quorum + hinted handoff; kalıcı arızalarda ise anti-entropy (Merkle tree) devreye girer."
+    },
+    {
+      "topic": "Tek sunucu mu, dağıtık mı?",
+      "options": [
+        {
+          "name": "Tek sunucu (bellekte hash table)",
+          "pros": [
+            "Basit",
+            "Bellek erişimi hızlı"
+          ],
+          "cons": [
+            "Bellek alanı sınırlı; sıkıştırma ve diske taşıma ile bile hızla tavana vurur"
+          ]
+        },
+        {
+          "name": "Dağıtık KV (DHT)",
+          "pros": [
+            "Büyük veri",
+            "Yüksek erişilebilirlik ve ölçeklenebilirlik"
+          ],
+          "cons": [
+            "CAP, replikasyon, çakışma ve arıza yönetimi karmaşıklığı"
+          ]
+        }
+      ],
+      "verdict": "Büyük veri gereksinimi varsa dağıtık tasarım kaçınılmaz."
+    }
+  ],
+  "simulation": {
+    "title": "Quorum Kalesi: Halkayı Ayakta Tut",
+    "goal": "5 dalgalık senaryoyu bitir: toplam istek başarı oranı ≥ %95, bayat okuma (stale read) sayısı ≤ 3, kayıp veri (hiçbir replikada kalmayan son yazma) = 0 ve dalga 5'teki çakışmayı doğru uzlaştır. Yıldızlar: başarı oranı, ortalama gecikme ve kullanılan 'tamir' hamlelerinin azlığına göre 1–3 yıldız.",
+    "mechanic": "Ekranda 8 node'lu (s0–s7) bir hash ring ve 3 veri merkezi rengi var (DC-A: s0,s3,s6; DC-B: s1,s4,s7; DC-C: s2,s5). Sol panelde istemci istekleri (put/get) partikül olarak akar. Oyuncunun kontrolleri: (1) N, W, R slider'ları (N 1–5, W/R 1–N); (2) 'Strict / Sloppy quorum' toggle'ı; (3) node'a tıklayınca menü: 'Öldür (geçici)', 'Kalıcı yok et', 'Geri getir'; (4) 'Partition çiz' aracı — sürükleyerek ring'i iki bölgeye ayıran bir çizgi çizer; (5) 'Merkle onarımı başlat' butonu (bir replika çifti seçilir); (6) dalga 5'te açılan 'Çakışma çöz' paneli. Her tick'te (100 ms) rastgele anahtarlara put/get istekleri gelir; her istek coordinator olarak rastgele sağlıklı bir node'a iner, oradan replikalara oklar gider. Başarılı yazmada istemciye yeşil OK, başarısızlıkta kırmızı 'TIMEOUT/ERROR', bayat okumada turuncu 'STALE' patlar. Üst barda: başarı oranı, p50 gecikme, stale sayacı, kayıp veri sayacı. Dalgalar: D1 normal trafik (oyuncu dengeli bir N/W/R seçmeli); D2 bir node geçici ölür (strict quorum'da hatalar artar, sloppy açınca hinted handoff ile kurtulunur); D3 network partition (CP gibi davranmak için W+R>N ve strict → hatalar; AP gibi davranmak için sloppy → stale riski; oyuncu bir hedef rozetiyle 'bankacılık modu' veya 'sosyal akış modu' görevi alır ve buna uygun seçmeli); D4 bir node kalıcı yok edilir ve yerine boş yeni node eklenir (Merkle onarımı başlatılmazsa yeni node'dan okunan değerler stale/eksik kalır); D5 iki istemci aynı anahtara eşzamanlı farklı değer yazar, vector clock'lar kardeş çıkar, oyuncu birleştirilmiş değeri seçer ve yazar.",
+    "params": "ring: 8 node, 3 DC; varsayılan N=3, W=2, R=2; tick=100 ms; istek hızı 20/tick (slider 5–60); replika gecikmesi: her replika için lognormal ortalama 10 ms, aynı DC 5 ms, farklı DC +20 ms; timeout=200 ms; gossip periyodu 5 tick, fanout 2, offline eşiği 20 tick sayaç artmaması; anahtar sayısı 200; Merkle kova sayısı 8 (anahtar uzayı 0–199 → 25'erli kova); vector clock eşiği 10 çift.",
+    "logic": "hash(key) → [0, 2^32) ring konumu; her node'un (virtual node yoksa) tek konumu var.\npreferenceList(key): konumdan saat yönünde yürü, benzersiz FİZİKSEL node'ları topla, N tane olunca dur (vnode açıksa aynı fiziksel node'u atla).\nPUT(key, val) at coordinator c:\n  targets = preferenceList(key)\n  if sloppy: healthy = ilk N sağlıklı node saat yönünde (offline'lar atlanır); for t in targets ∩ offline: yerine geçen node'a {hint: t} ile yaz\n  else: sadece targets'a yaz; offline olanlar cevap vermez\n  vc = mevcut vector clock; yazmayı işleyen node Si için: vc[Si] varsa +1, yoksa vc[Si]=1\n  ack'ler gecikmeye göre sıralanır; W'inci ack geldiği an success, latency = W'inci en hızlı ack'in süresi; timeout içinde W ack yoksa FAIL\n  Kalan replikalar asenkron yazılır (geç gelenler de veriyi alır).\nGET(key):\n  R yanıt beklenir (latency = R'inci en hızlı yanıt); yanıtlardaki sürümler vector clock ile karşılaştırılır:\n  ancestor(X,Y) ⇔ ∀s: Y[s] ≥ X[s] (eksik = 0); conflict ⇔ ¬ancestor(X,Y) ∧ ¬ancestor(Y,X)\n  En yeni (diğerlerinin hepsinin torunu) sürüm varsa onu dön; kardeşler varsa hepsini istemciye dön (D5 paneli).\n  STALE: dönen sürüm, o anahtar için başarıyla onaylanmış en son yazmanın atasıysa stale say.\nGarantiler: strict quorum ve W+R>N iken (partition'a rağmen bir okuma başarılıysa) stale okunmamalı; oyun bunu göstergeyle vurgular. W+R≤N iken stale mümkün.\nGossip: her node her gossip periyodunda kendi heartbeat++ yapar, listesini rastgele 2 node'a yollar; alıcı her üye için max(sayaç) alır ve yerel zaman damgasını günceller. Bir üyenin sayacı offline eşiğinden uzun süre artmamışsa 'şüpheli'; en az 2 farklı node şüpheli derse 'down' ilan edilir ve yayılır. Coordinator sadece 'down' ilan edilmiş node'ları sloppy modda atlar.\nHinted handoff: down node geri gelince, hint taşıyan her node her tick'te hint'li kayıtları asıl sahibine yollar ve kendi kopyasını siler.\nMerkle: anahtar uzayını K kovaya böl; yaprak = hash(key||value||vc) ; kova hash = hash(yapraklar sıralı); iç düğüm = hash(sol||sağ). Karşılaştırma: kökler eşitse dur; değilse sol çocuk, sonra sağ çocuk; yaprak kovaya inince o kovayı tam senkronla (yeni sürüm kazanır, kardeşler korunur). Aktarılan anahtar sayısını göster — toplam anahtar değil, fark kadar olmalı.\nVector clock eşiği: çift sayısı 10'u aşarsa en eski güncellenmiş çift silinir.",
+    "teaches": [
+      "cap-theorem",
+      "partition-scenario",
+      "data-partition",
+      "data-replication",
+      "quorum-consensus",
+      "nwr-tuning",
+      "consistency-models",
+      "vector-clock",
+      "failure-detection-gossip",
+      "sloppy-quorum-hinted-handoff",
+      "anti-entropy-merkle",
+      "datacenter-outage",
+      "kv-architecture"
+    ],
+    "three_d": "Ring'i Three.js'te havada süzülen bir halka olarak çiz: node'lar DC rengine göre boyanmış küçük sunucu kuleleri, anahtarlar halkaya düşen parlayan küreler. Replikasyon okları tüp geometrisiyle, ack'ler geri dönen küçük kıvılcımlarla. Partition çizgisi halkayı kesen yarı saydam kırmızı bir düzlem olarak belirir. Gossip heartbeat'leri node'lar arasında kavis çizen nabız partikülleri. Merkle onarımı sırasında kamera iki node'un üstüne yaklaşır ve iki node'un üzerinde 3D ağaç yükselir; farklı dallar kırmızı yanar."
+  },
+  "mini_interactions": [
+    {
+      "concept": "partition-scenario",
+      "type": "toggle",
+      "spec": "n1, n2, n3 üçgeni. 'Partition' anahtarını aç → n3 izole olur. Ardından CP/AP toggle. CP seçilince: n1/n2'ye gelen 3 yazma isteği reddedilir ve 'Error: tutarsızlık çözülene kadar işlem yok' balonu çıkar; sayaç 'Erişilebilirlik: düşük, Tutarlılık: korunuyor'. AP seçilince: yazmalar n1/n2'de kabul edilir, n3'ten yapılan okuma eski değeri döner (STALE etiketi); 'Ağı onar' basılınca n3 senkronlanır. Soru kartı: 'Güncel bakiye gösterilmesi şart olan banka hangi modu seçmeli?' Doğru cevap: CP. Ek kart: 'CA modunu seç' butonuna basılırsa 'Ağ arızası kaçınılmaz; dağıtık sistemde CA yok' uyarısı çıkar."
+    },
+    {
+      "concept": "nwr-tuning",
+      "type": "calculator",
+      "spec": "N (1–5), W (1–N), R (1–N) slider'ları. Çıktılar: (a) W+R>N ise 'Strong consistency garanti ✔' ve okuma/yazma kümelerinin kesişen node'u vurgulanır, değilse 'Garanti yok ✘'; (b) R=1 ve W=N ise 'Hızlı okuma için optimize' etiketi; (c) W=1 ve R=N ise 'Hızlı yazma için optimize'; (d) gecikme göstergesi = W'inci veya R'inci en yavaş replikanın süresi (replika gecikmeleri sabit örnek: 5, 12, 30, 45, 80 ms). Görev kartları: 1) 'Strong consistency + N=3 ile en düşük toplam bekleme' → doğru: W=2, R=2. 2) 'N=3, okumalar ışık hızında olsun, ama okuma her zaman en güncel değeri görsün' → doğru: R=1, W=3. 3) 'N=3, W=1, R=1 güçlü tutarlı mı?' → Hayır (1+1 ≤ 3)."
+    },
+    {
+      "concept": "vector-clock",
+      "type": "sort-into-buckets",
+      "spec": "Her kartta iki vector clock çifti var; öğrenci 'X, Y'nin atası (çakışma yok)', 'Y, X'in atası' veya 'Çakışma (kardeş)' kovasına sürükler. Cevaplar: 1) X=D([s0,1],[s1,1]), Y=D([s0,1],[s1,2]) → X, Y'nin atası. 2) X=D([s0,1],[s1,2]), Y=D([s0,2],[s1,1]) → Çakışma. 3) X=D3([Sx,2],[Sy,1]), Y=D4([Sx,2],[Sz,1]) → Çakışma. 4) X=D2([Sx,2]), Y=D3([Sx,2],[Sy,1]) → X, Y'nin atası. 5) X=D5([Sx,3],[Sy,1],[Sz,1]), Y=D4([Sx,2],[Sz,1]) → Y, X'in atası. 6) X=D1([Sx,1]), Y=D2([Sx,2]) → X, Y'nin atası. Bonus adım: 'D2([Sx,2]) Sy tarafından yazılırsa yeni saat ne olur?' → D([Sx,2],[Sy,1])."
+    },
+    {
+      "concept": "anti-entropy-merkle",
+      "type": "step-animation",
+      "spec": "İki sunucu, anahtarlar 1–12, 4 kova: [1,2,3], [4(boş),5,6], [7,8,9], [10,11,12]. Server 2'de anahtar 8 eksik. Adım 1: kovalara böl. Adım 2: anahtar hash'leri (her iki sunucuda; oyuna özgü örnek değerler): 1→4821, 2→1093, 3→7360, 5→2518, 6→9047, 7→3175, 9→5284, 10→8139, 11→2760, 12→4417; server 1'de ayrıca 8→6602. Adım 3: kova hash'leri: server 1 = 3310, 7425, 9186, 1578; server 2 = 3310, 7425, 2647, 1578. Adım 4: ara düğümler: sol 6052 (her iki sunucu), sağ server1=8834, server2=5219; kök server1=4470, server2=7903. Karşılaştırma görevi: öğrenci 'sonraki karşılaştır' tıklar → kökler farklı → sol çocuklar eşit (6052) → sağ çocuklar farklı → sağın sol çocuğu (9186 vs 2647) farklı, sağın sağ çocuğu (1578) eşit → senkronlanacak tek kova: [7,8,9]. Soru: 'Kaç kova senkronlanır?' doğru: 1. Bonus hesap: 1 milyar anahtar, 1 milyon kova → kova başına 1000 anahtar."
+    },
+    {
+      "concept": "write-path",
+      "type": "drag-order",
+      "spec": "İki ayrı sıralama kutusu. Write path doğru sıra: (1) İstek commit log'a kalıcı yazılır, (2) Veri memory cache'e kaydedilir, (3) Cache dolunca/eşikte SSTable'a flush edilir. Read path (cache miss) doğru sıra: (1) Memory cache kontrol edilir, (2) Yoksa bloom filter kontrol edilir, (3) Bloom filter anahtarı içerebilecek SSTable'ları belirler, (4) SSTable'lar sonucu döner, (5) Sonuç istemciye döner. Çeldirici kart (hiçbir yere ait değil): 'Her okuma isteği tüm SSTable'ları sırayla tarar'."
+    },
+    {
+      "concept": "kv-summary-table",
+      "type": "sort-into-buckets",
+      "spec": "Solda 10 hedef kartı, sağda 7 teknik kovası. Doğru eşleşmeler: Büyük veri saklama → Consistent hashing (yükü yay); Okumada yüksek erişilebilirlik → Data replication + multi-DC; Yazmada yüksek erişilebilirlik → Versioning + vector clock ile çakışma çözümü; Dataset partition → Consistent hashing; Incremental scalability → Consistent hashing; Heterogeneity → Consistent hashing; Tunable consistency → Quorum consensus; Geçici arızalar → Sloppy quorum + hinted handoff; Kalıcı arızalar → Merkle tree; Veri merkezi kesintisi → Cross-DC replication."
+    }
+  ],
+  "quiz": [
+    {
+      "q": "Mülakatçı soruyor: 'N = 3 replika kullanıyoruz. Her okumanın en son başarılı yazmayı kesinlikle görmesini istiyoruz ama gecikmeyi de olabildiğince düşük tutmak istiyoruz.' Hangi ayarı önerirsin?",
+      "options": [
+        "W = 1, R = 1",
+        "W = 1, R = 2",
+        "W = 3, R = 3",
+        "W = 2, R = 2"
+      ],
+      "answer": 3,
+      "explain": "Güçlü tutarlılık için W + R > N gerekir; 2 + 2 = 4 > 3 olduğundan okuma ve yazma kümeleri en az bir node'da kesişir. W=3, R=3 de güçlü tutarlıdır ama en yavaş replikayı beklediği için gereksiz yavaştır. W=1, R=2 cazip görünür ama 1 + 2 = 3, N'yi aşmaz; garanti yoktur."
+    },
+    {
+      "q": "N = 3 ve W = 1 ile yapılan bir put isteği için hangisi doğrudur?",
+      "options": [
+        "Veri sadece tek bir sunucuya yazılır, diğer replikalar boş kalır",
+        "Coordinator, üç replikanın hepsinden ack gelene kadar bekler",
+        "Veri yine üç replikaya gider; coordinator ilk ack'i aldığı anda yazmayı başarılı sayar",
+        "W = 1 ayarında okumalar her zaman güçlü tutarlıdır"
+      ],
+      "answer": 2,
+      "explain": "W, verinin kaç sunucuya yazılacağını değil, coordinator'ın kaç onay bekleyeceğini belirtir. Veri s0, s1, s2'ye kopyalanır; örneğin s1'den ack gelince diğerleri beklenmez. 'Tek sunucuya yazılır' en sık yapılan yanlış yorumdur."
+    },
+    {
+      "q": "Bir bankanın bakiye servisi için key-value store tasarlıyorsun. Replika n3 ağdan koptu. Bölümdeki örneğe göre sistem nasıl davranmalı?",
+      "options": [
+        "Yazmaları n1 ve n2'de kabul edip n3'ü ağ düzelince senkronlamalı",
+        "Tutarsızlık çözülene kadar n1 ve n2'ye yazmaları bloklayıp hata dönmeli",
+        "CA sistem seçip partition'ı yok saymalı",
+        "n3'ten okumaya devam edip bayat bakiyeyi göstermeli"
+      ],
+      "answer": 1,
+      "explain": "Bankalar en güncel bakiyeyi göstermek zorunda olduğu için CP davranışı seçilir: tutarsızlık riski varken yazmalar bloklanır ve hata döner. İlk seçenek AP davranışıdır; erişilebilir ama bayat veri riski taşır. CA ise gerçek dağıtık sistemde mümkün değildir."
+    },
+    {
+      "q": "Hash ring'de virtual node kullanıyorsun ve N = 3. key7 için saat yönünde ilk üç node vA1, vA2, vB1 çıkıyor (vA1 ve vA2 aynı fiziksel sunucu A'ya ait). Replikalar nereye konmalı?",
+      "options": [
+        "vA1, vA2, vB1 — kural ilk üç node'u almaktır",
+        "Sadece A ve B — iki kopya yeterli",
+        "A, B ve yürümeye devam edince karşılaşılan bir sonraki farklı fiziksel sunucu",
+        "Rastgele seçilen üç fiziksel sunucu"
+      ],
+      "answer": 2,
+      "explain": "Virtual node'larda ilk N node, N'den az fiziksel sunucuya ait olabilir. Bu yüzden saat yönünde yürürken yalnızca benzersiz fiziksel sunucular seçilir; üçüncü kopya bir sonraki farklı sunucuya gider. İlk seçenek aynı makinede iki kopya tutacağı için güvenilirliği düşürür."
+    },
+    {
+      "q": "İki sürüm var: X = D([s0, 1], [s1, 2]) ve Y = D([s0, 2], [s1, 1]). Vector clock'a göre ilişkileri nedir?",
+      "options": [
+        "İkisi kardeş; çakışma var",
+        "X, Y'nin atası; çakışma yok",
+        "Y, X'in atası; çakışma yok",
+        "İkisi aynı sürümdür"
+      ],
+      "answer": 0,
+      "explain": "Y'de s1 sayacı (1) X'tekinden (2) küçük, X'te ise s0 sayacı (1) Y'dekinden (2) küçük. Hiçbiri diğerinin tüm sayaçlarını kapsamadığı için kardeştirler ve istemcinin uzlaştırması gerekir. Ata ilişkisi için bir tarafın tüm sayaçlarının ≥ olması gerekirdi."
+    },
+    {
+      "q": "D2([Sx, 2]) sürümü okunup güncelleniyor ve yazma bu kez Sy sunucusu tarafından işleniyor. Yeni vector clock ne olur?",
+      "options": [
+        "D3([Sx, 3])",
+        "D3([Sx, 2], [Sy, 1])",
+        "D3([Sy, 1])",
+        "D3([Sx, 2], [Sy, 2])"
+      ],
+      "answer": 1,
+      "explain": "Kural: yazmayı işleyen sunucunun girdisi varsa artırılır, yoksa [Si, 1] eklenir. Sy'nin girdisi olmadığından [Sy, 1] eklenir; Sx'in sayacı değişmez. D3([Sx, 3]) ancak yazmayı Sx işleseydi doğru olurdu."
+    },
+    {
+      "q": "s2 kısa bir ağ arızası yüzünden erişilemiyor. Sistem s2'ye gidecek okuma/yazmaları geçici olarak s3'e yönlendiriyor ve s2 dönünce s3 veriyi ona geri veriyor. Bu tekniğin adı nedir?",
+      "options": [
+        "Anti-entropy",
+        "Gossip protocol",
+        "All-to-all multicasting",
+        "Hinted handoff"
+      ],
+      "answer": 3,
+      "explain": "Geçici arızada başka bir sunucunun işi devralıp sahip dönünce devretmesi hinted handoff'tur (sloppy quorum ile birlikte). Anti-entropy ise kalıcı arızalarda replikaları Merkle tree ile karşılaştırıp senkronlamak içindir."
+    },
+    {
+      "q": "Bir replika kalıcı olarak kayboldu ve yerine yeni bir node geldi. İki replika arasındaki farkı bulmak için Merkle tree kullanmanın temel avantajı nedir?",
+      "options": [
+        "Senkronlanacak veri miktarı replikaların toplam boyutuyla değil, aralarındaki farkla orantılı olur",
+        "Hiç hash hesaplamadan farkları bulur",
+        "Heartbeat sayaçlarıyla ölü node'u tespit eder",
+        "Çakışan sürümleri otomatik birleştirir"
+      ],
+      "answer": 0,
+      "explain": "Kökten başlayıp sadece hash'i farklı dallara inildiği için yalnızca senkron olmayan kovalar taşınır. Ölü node tespiti gossip'in, çakışma tespiti vector clock'un işidir."
+    },
+    {
+      "q": "Gerçekçi bir Merkle tree yapılandırmasında 1 milyar anahtar 1 milyon kovaya bölünüyor. Her kovada kaç anahtar olur?",
+      "options": [
+        "100",
+        "10.000",
+        "1.000",
+        "1.000.000"
+      ],
+      "answer": 2,
+      "explain": "1.000.000.000 / 1.000.000 = 1.000. Kovalar büyük tutulur ki ağaç derinliği sınırlı kalsın; fark bulununca sadece ilgili kova (1000 anahtar) senkronlanır."
+    },
+    {
+      "q": "Cassandra tabanlı write path'te bir put isteği node'a ulaştığında İLK olarak ne olur?",
+      "options": [
+        "Veri memory cache'e yazılır",
+        "Veri doğrudan SSTable'a eklenir",
+        "İstek commit log dosyasına kalıcı olarak yazılır",
+        "Bloom filter güncellenir"
+      ],
+      "answer": 2,
+      "explain": "Sıra: commit log → memory cache → (cache dolunca) SSTable'a flush. Memory cache ikinci adımdır; ilk sıraya koymak çökme anında veri kaybı riskini görmezden gelmek olur."
+    },
+    {
+      "q": "Okunan anahtar memory cache'te yok ve diskte yüzlerce SSTable var. Hangi SSTable'lara bakılacağını hızlıca daraltan bileşen hangisi?",
+      "options": [
+        "Commit log",
+        "Merkle tree",
+        "Vector clock",
+        "Bloom filter"
+      ],
+      "answer": 3,
+      "explain": "Bloom filter, anahtarı içerebilecek SSTable'ları belirler; böylece tüm SSTable'lar taranmaz. Merkle tree replikalar arası senkron için, commit log ise yazma dayanıklılığı içindir."
+    },
+    {
+      "q": "s0, s2'nin heartbeat sayacının uzun süredir artmadığını fark etti. Gossip protokolüne göre s2 ne zaman 'down' işaretlenir?",
+      "options": [
+        "s0 bilgiyi rastgele node'lara yaydıktan ve diğer node'lar da sayacın güncellenmediğini doğruladıktan sonra",
+        "s0 fark ettiği anda, başka onay beklemeden",
+        "Merkezi bir monitör sunucusu karar verdiğinde",
+        "Tüm node'lar birbirine all-to-all mesaj atıp oylama yaptığında"
+      ],
+      "answer": 0,
+      "explain": "Bir sunucunun başka bir sunucu öyle dedi diye ölü sayılması yetersizdir; genelde en az iki bağımsız kaynak gerekir. Gossip merkeziyetsizdir; all-to-all multicasting ise basit ama çok sunuculu sistemde verimsiz bulunan alternatiftir."
+    }
+  ],
+  "interview_tips": [
+    "CAP seçimini erkenden ve açıkça yap: kullanım senaryosunu (ör. banka bakiyesi → CP, sürekli yanıt → AP) mülakatçıyla tartışıp tasarımı buna göre şekillendir.",
+    "Bölümün özet tablosunu ezberle: her gereksinimi tek cümleyle bir tekniğe bağlamak (büyük veri → consistent hashing, tunable consistency → quorum, geçici arıza → sloppy quorum + hinted handoff, kalıcı arıza → Merkle tree, DC kesintisi → cross-DC replication) deep dive'da güven verir.",
+    "Bileşenleri sırayla ele al: data partition, replication, consistency, inconsistency resolution, failure handling, architecture diagram, write path, read path.",
+    "Sık tuzak: W=1'i 'tek sunucuya yazıldı' sanmak. W ve R, coordinator'ın kaç yanıt beklediğidir.",
+    "Sık tuzak: virtual node'larla replika seçerken aynı fiziksel sunucuyu birden çok kez saymak; benzersiz fiziksel sunucuları seç ve replikaları farklı veri merkezlerine yay.",
+    "Vector clock önerirken iki dezavantajını da kendiliğinden söyle: istemci karmaşıklığı ve büyüyen liste (eşik + en eski çiftleri silme). Dynamo deneyimine göre pratikte sorun olmadığını eklemek dengeli görünür.",
+    "Arıza tespitinde neden tek bir sunucunun iddiasına güvenmediğini ve neden all-to-all yerine gossip seçtiğini anlat.",
+    "Geçici (hinted handoff) ve kalıcı (anti-entropy/Merkle) arıza çözümlerini karıştırma; ikisinin farkını net göster.",
+    "Mimari çiziminde coordinator'ı, ring'i, merkeziyetsizliği ve SPOF olmadığını vurgula; her node'un üstlendiği görevleri (client API, failure detection, conflict resolution, failure repair, replication, storage engine) say.",
+    "Tek node içindeki write/read path'i (commit log → memory cache → SSTable; cache → bloom filter → SSTable) anlatabilmek derinlik gösterir."
+  ],
+  "glossary": [
+    {
+      "term": "Key-value store",
+      "tr": "Veriyi benzersiz anahtar–değer çiftleri olarak saklayan ilişkisel olmayan veritabanı."
+    },
+    {
+      "term": "Distributed hash table (DHT)",
+      "tr": "Key-value çiftlerini birçok sunucuya dağıtan hash tablosu."
+    },
+    {
+      "term": "CAP theorem",
+      "tr": "Dağıtık sistemin tutarlılık, erişilebilirlik ve bölünme toleransından en fazla ikisini aynı anda sağlayabileceği ilkesi."
+    },
+    {
+      "term": "Consistency",
+      "tr": "Tüm istemcilerin hangi node'a bağlanırsa bağlansın aynı anda aynı veriyi görmesi."
+    },
+    {
+      "term": "Availability",
+      "tr": "Bazı node'lar çökse bile her isteğin yanıt alması."
+    },
+    {
+      "term": "Partition tolerance",
+      "tr": "Node'lar arası iletişim kopsa da sistemin çalışmaya devam etmesi."
+    },
+    {
+      "term": "CP / AP / CA",
+      "tr": "Hangi iki CAP özelliğinin korunduğuna göre sistem sınıfları; CA gerçek dağıtık sistemde yoktur."
+    },
+    {
+      "term": "Consistent hashing",
+      "tr": "Sunucuları ve anahtarları aynı halkaya yerleştirip anahtarı saat yönündeki ilk sunucuya atayan bölme tekniği."
+    },
+    {
+      "term": "Virtual node",
+      "tr": "Bir fiziksel sunucunun halkadaki birden çok sanal konumu; kapasiteyle orantılı yük sağlar."
+    },
+    {
+      "term": "Replication (N)",
+      "tr": "Verinin halkada saat yönündeki ilk N benzersiz sunucuya kopyalanması."
+    },
+    {
+      "term": "Coordinator",
+      "tr": "İstemci ile replikalar arasında proxy görevi gören node."
+    },
+    {
+      "term": "Quorum consensus",
+      "tr": "Yazma için W ack, okuma için R yanıt bekleyerek tutarlılığı ayarlama yöntemi."
+    },
+    {
+      "term": "Strong consistency",
+      "tr": "Her okumanın en son yazılan değeri döndürmesi."
+    },
+    {
+      "term": "Weak consistency",
+      "tr": "Sonraki okumaların en güncel değeri görmeyebilmesi."
+    },
+    {
+      "term": "Eventual consistency",
+      "tr": "Yeterli zaman sonra tüm replikaların aynı değere yakınsaması."
+    },
+    {
+      "term": "Versioning",
+      "tr": "Her değişikliği yeni ve değiştirilemez bir sürüm olarak saklamak."
+    },
+    {
+      "term": "Vector clock",
+      "tr": "Bir veri öğesine bağlı [sunucu, sürüm] sayaçları listesi; ata/çakışma ilişkisini tespit eder."
+    },
+    {
+      "term": "Reconciliation",
+      "tr": "Çakışan sürümlerin istemci tarafından birleştirilmesi."
+    },
+    {
+      "term": "Gossip protocol",
+      "tr": "Node'ların heartbeat bilgilerini rastgele komşulara yayarak merkeziyetsiz arıza tespiti yapması."
+    },
+    {
+      "term": "Heartbeat counter",
+      "tr": "Bir node'un yaşadığını gösteren, periyodik artan sayaç."
+    },
+    {
+      "term": "Membership list",
+      "tr": "Üye kimliklerini ve heartbeat sayaçlarını içeren liste."
+    },
+    {
+      "term": "All-to-all multicasting",
+      "tr": "Her node'un herkese mesaj attığı basit ama ölçeklenmeyen arıza tespiti."
+    },
+    {
+      "term": "Strict quorum",
+      "tr": "Quorum şartının katı uygulandığı, arızada işlemleri bloklayabilen yaklaşım."
+    },
+    {
+      "term": "Sloppy quorum",
+      "tr": "Halkadaki ilk W/R sağlıklı sunucuyu kullanan, çevrimdışıları atlayan gevşek quorum."
+    },
+    {
+      "term": "Hinted handoff",
+      "tr": "Geçici olarak devralınan verinin, asıl sunucu dönünce ona geri verilmesi."
+    },
+    {
+      "term": "Anti-entropy",
+      "tr": "Replikalardaki veriyi karşılaştırıp hepsini en yeni sürüme getiren senkron protokolü."
+    },
+    {
+      "term": "Merkle tree",
+      "tr": "Her iç düğümün çocuklarının hash'iyle etiketlendiği, farkları verimli bulan ağaç."
+    },
+    {
+      "term": "Commit log",
+      "tr": "Yazmaların önce kalıcı olarak eklendiği disk dosyası."
+    },
+    {
+      "term": "Memory cache (memtable)",
+      "tr": "Yazmaların diske flush edilmeden önce tutulduğu bellek alanı."
+    },
+    {
+      "term": "SSTable",
+      "tr": "Sorted-string table; diskte sıralı <key, value> çiftleri listesi."
+    },
+    {
+      "term": "Bloom filter",
+      "tr": "Bir anahtarı hangi SSTable'ların içeriyor olabileceğini hızlıca söyleyen veri yapısı."
+    },
+    {
+      "term": "Single point of failure",
+      "tr": "Çökünce tüm sistemi durduran tek bileşen; bu tasarımda yoktur."
+    }
+  ]
+}

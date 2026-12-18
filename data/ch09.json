@@ -1,0 +1,970 @@
+{
+  "id": 9,
+  "title_en": "Design A Web Crawler",
+  "title_tr": "Örümcek Ağını Ör",
+  "tagline": "Bu level sonunda ayda 1 milyar sayfa tarayan; nazik, öncelik bilen, tuzaklardan kaçan ve yeni içerik türlerine kolayca genişleyen bir web crawler'ı uçtan uca tasarlayabileceksin.",
+  "story": "Arama motoru girişimi Pusula seni 'Örümcek Filosu'nun baş mimarı yaptı. Görevin: birkaç tohum URL'den başlayıp ayda 1 milyar HTML sayfasını indiren, kopya içerikleri ayıklayan ve hiçbir siteyi isteklerle boğmayan bir crawler kurmak. Web; bozuk HTML'ler, cevap vermeyen sunucular ve sonsuz döngülü örümcek tuzaklarıyla dolu. Ağını sağlam ör, mimar!",
+  "builds_on": [
+    "Bölüm 1 (horizontal scaling, stateless sunucular, replication, sharding, cache): binlerce downloader sunucusu ve veri katmanı ölçeklemesi buna dayanır.",
+    "Bölüm 2 (power of 2, back-of-the-envelope): QPS ve 30 PB depolama hesabı için.",
+    "Bölüm 3 (4 adımlı mülakat çerçevesi): kapsam soruları, high-level tasarım, deep dive, wrap-up.",
+    "Bölüm 5 (consistent hashing): yükü downloader'lar arasında dağıtmak ve sunucu ekleyip çıkarmak için.",
+    "Bölüm 8 (bloom filter, hash): 'URL Seen?' ve 'Content Seen?' kontrollerinde hash/bloom filter mantığı tekrar kullanılır."
+  ],
+  "concepts": [
+    {
+      "id": "crawler-purpose",
+      "name": "Web crawler — robot / spider ve kullanım alanları",
+      "explain": "Web crawler (robot ya da spider), web'deki yeni veya güncellenmiş içeriği keşfetmek için kullanılan programdır; içerik bir web sayfası, görsel, video veya PDF olabilir. Birkaç sayfayla başlar, o sayfalardaki linkleri takip ederek yeni içerik toplar. Dört tipik kullanım alanı vardır: arama motoru indeksleme (en yaygını), web arşivleme (ulusal kütüphanelerin siteleri saklaması gibi), web madenciliği (örneğin finans firmalarının şirket raporlarını toplaması) ve web izleme (telif ve marka ihlallerini tespit etmek). Karmaşıklık ölçeğe bağlıdır: birkaç saatlik okul projesinden, sürekli geliştirilen dev bir ekip projesine kadar.",
+      "key_points": [
+        "Search engine indexing (en yaygın)",
+        "Web archiving",
+        "Web mining",
+        "Web monitoring (telif/marka ihlali)",
+        "Zorluk ölçekle birlikte patlar",
+        "Örnekler: Googlebot (Google'ın crawler'ı), ABD Kongre Kütüphanesi ve AB web arşivi, korsan içerik avlayan Digimarc"
+      ],
+      "analogy": "Bir kütüphanecinin her kitabın kaynakçasını okuyup oradaki kitapları da rafa eklemesi; kaynakçadan kaynakçaya atlayarak bütün kütüphaneyi keşfetmesi.",
+      "visual": "Ortada birkaç parlayan sayfa düğümü; örümcek karakter linkler boyunca ağ örerek yeni düğümlere ulaşır, her keşfedilen sayfa yanar. Köşede dört kullanım alanı ikonu (büyüteç, arşiv kutusu, kazma, dürbün)."
+    },
+    {
+      "id": "basic-crawl-algorithm",
+      "name": "Basic crawl algorithm — temel döngü",
+      "explain": "Temel algoritma üç adımdır: verilen URL kümesindeki tüm sayfaları indir, bu sayfalardan URL'leri çıkar, yeni URL'leri indirilecekler listesine ekle ve tekrarla. Kâğıt üstünde basit görünse de devasa ölçekte ölçeklenebilir bir crawler tasarlamak son derece karmaşıktır ve mülakat süresinde tamamını tasarlamak mümkün değildir. Bu yüzden önce kapsam netleştirilir.",
+      "key_points": [
+        "İndir → URL çıkar → yeni URL'leri listeye ekle → tekrarla",
+        "Basit görünür ama ölçekte çok zor",
+        "Mülakatta kapsamı daralt"
+      ],
+      "analogy": "Dedikodu zinciri: herkes duyduğunu tanıdığı yeni kişilere anlatır, o kişiler de kendi tanıdıklarına.",
+      "visual": "Üç adımlı dönen bir çark (Download → Extract → Enqueue); her turda haritada yeni sayfalar belirir ve liste uzar."
+    },
+    {
+      "id": "crawler-requirements",
+      "name": "Scope & requirements — kapsamı netleştirme",
+      "explain": "Bu bölümde netleşen varsayımlar: amaç arama motoru indeksleme; ayda 1 milyar sayfa toplanacak; yalnızca HTML içerik; yeni eklenen veya düzenlenen sayfalar da dikkate alınacak; indirilen HTML sayfaları 5 yıla kadar saklanacak; kopya içerikli sayfalar yok sayılacak. Web crawler gibi basit görünen bir üründe bile sen ve mülakatçı farklı varsayımlara sahip olabilirsiniz, bu yüzden belirsizlikleri sorarak gider.",
+      "key_points": [
+        "Amaç: search engine indexing",
+        "1 milyar sayfa / ay",
+        "Sadece HTML",
+        "Yeni/düzenlenmiş sayfalar dahil (freshness)",
+        "5 yıl saklama",
+        "Duplicate content yok sayılır"
+      ],
+      "analogy": "Tadilat ustasına 'evi boya' demek yetmez: hangi odalar, hangi renk, eşyalar taşınacak mı? Önce sorular.",
+      "visual": "Mülakat masasında soru kartları açılır; her cevap tasarım panosuna bir kısıt etiketi olarak yapışır (1B/ay, HTML, 5 yıl, kopyalar yok)."
+    },
+    {
+      "id": "crawler-characteristics",
+      "name": "Scalability, Robustness, Politeness, Extensibility — iyi crawler'ın 4 özelliği",
+      "explain": "İyi bir crawler dört özelliğe sahip olmalıdır. Scalability: web milyarlarca sayfadan oluşur, tarama paralelleştirme ile çok verimli olmalıdır. Robustness: web tuzaklarla doludur; bozuk HTML, yanıt vermeyen sunucular, çökmeler ve kötü niyetli linkler gibi kenar durumları sistemi devirmemelidir. Politeness: crawler bir siteye kısa sürede çok fazla istek göndermemelidir. Extensibility: yeni içerik türleri (örneğin ileride görseller) için tüm sistemi yeniden tasarlamak yerine küçük değişiklikler yeterli olmalıdır.",
+      "key_points": [
+        "Scalability → parallelization",
+        "Robustness → kenar durumlarına dayanıklılık",
+        "Politeness → bir host'a aşırı istek yok",
+        "Extensibility → yeni modül tak, sistemi yeniden yazma"
+      ],
+      "analogy": "İyi bir kurye filosu: çok sayıda kurye (ölçek), kapalı yola takılınca çökmeyen (sağlamlık), aynı apartmanın zilini art arda çalmayan (nezaket) ve yeni paket türlerine kolayca uyum sağlayan (genişletilebilirlik).",
+      "visual": "Dört kalkanlı bir rozet; her kalkan bir özelliğe karşılık gelir ve simülasyonda ilgili kural ihlal edildiğinde çatlar."
+    },
+    {
+      "id": "crawler-estimation",
+      "name": "Back-of-the-envelope estimation — kaba hesap",
+      "explain": "Ayda 1 milyar sayfa indirildiği varsayılır. QPS: 1.000.000.000 / 30 gün / 24 saat / 3600 saniye ≈ 400 sayfa/sn. Peak QPS bunun iki katı, yani 800 alınır. Ortalama sayfa boyutu 500 KB varsayılırsa aylık depolama 1 milyar × 500 KB = 500 TB olur. Veriler 5 yıl saklanırsa 500 TB × 12 ay × 5 yıl = 30 PB gerekir. Bu tahminler pek çok varsayıma dayandığı için mülakatçıyla ortak paydada buluşmak önemlidir.",
+      "key_points": [
+        "QPS ≈ 400 sayfa/sn",
+        "Peak QPS = 2 × QPS = 800",
+        "Ortalama sayfa = 500 KB",
+        "Aylık depolama = 500 TB",
+        "5 yıl = 30 PB",
+        "Depolama birimleri kafanı karıştırırsa Bölüm 2'deki 'Power of 2' tablosuna dön"
+      ],
+      "analogy": "Bir matbaanın kaç kâğıt rulosu sipariş edeceğini hesaplaması: günlük baskı × sayfa kalınlığı × kaç yıl arşiv.",
+      "visual": "Saniye sayacı 400'de döner; 'peak' düğmesine basılınca 800'e sıçrar. Bir depo binası her ay 500 TB'lık bir kutu alır; 60 kutu dizildiğinde 30 PB etiketi yanar."
+    },
+    {
+      "id": "seed-urls",
+      "name": "Seed URLs — tohum URL'ler",
+      "explain": "Seed URL'ler taramanın başlangıç noktasıdır. Tek bir üniversite sitesini taramak için o üniversitenin alan adı sezgisel bir tohumdur. Tüm web'i taramak içinse yaratıcı olmak gerekir: iyi bir tohum, crawler'ın olabildiğince çok linke ulaşmasını sağlar. Genel strateji URL uzayını küçük parçalara bölmektir; ülkelere göre (her ülkenin popüler siteleri farklı olabilir) ya da konulara göre (alışveriş, spor, sağlık vb.). Bu açık uçlu bir sorudur; mükemmel cevap beklenmez, yüksek sesle düşünmen yeterlidir.",
+      "key_points": [
+        "Başlangıç noktası",
+        "Küçük kapsam: alan adı yeterli",
+        "Tüm web: URL uzayını locality veya topic'e göre böl",
+        "Açık uçlu soru → yüksek sesle düşün"
+      ],
+      "analogy": "Ormana tohum ekmek: doğru noktalara ekersen kökler (linkler) bütün araziye yayılır.",
+      "visual": "Dünya haritası ülke bölgelerine, yanında konu kategorilerine (alışveriş, spor, sağlık) ayrılır; oyuncu tohumları bölgelere bırakır ve her tohumdan link ağı büyür; kapsanan alan yüzdesi gösterilir."
+    },
+    {
+      "id": "url-frontier-basic",
+      "name": "URL Frontier — indirilecekler kuyruğu",
+      "explain": "Modern crawler'lar tarama durumunu ikiye ayırır: indirilecekler ve indirilmişler. İndirilecek URL'leri tutan bileşene URL Frontier denir. Yüksek seviyede bunu bir FIFO (ilk giren ilk çıkar) kuyruk olarak düşünebilirsin. Deep dive'da politeness, priority ve freshness'ı sağlayan daha gelişmiş bir yapıya dönüşür.",
+      "key_points": [
+        "Crawl state: to be downloaded vs already downloaded",
+        "Başlangıçta FIFO kuyruk",
+        "Deep dive: front queues + back queues"
+      ],
+      "analogy": "Bir restoranın sipariş fişi rayı: mutfak sıradaki fişi alır, yeni fişler arkaya eklenir.",
+      "visual": "Bir konveyör bant; URL kartları arkadan eklenir, önden downloader'a akar."
+    },
+    {
+      "id": "html-downloader",
+      "name": "HTML Downloader — sayfa indirici",
+      "explain": "HTML Downloader, URL Frontier'ın verdiği URL'lerdeki sayfaları HTTP protokolüyle internetten indirir. İndirmeden önce URL'in IP adresine çevrilmesi gerekir; bunun için DNS Resolver çağrılır. Downloader ayrıca robots.txt kurallarına uyar ve performans için dağıtık çalışma, DNS cache, locality ve kısa timeout gibi optimizasyonlar kullanır.",
+      "key_points": [
+        "Frontier'dan URL alır, HTTP ile indirir",
+        "DNS Resolver ile IP öğrenir",
+        "robots.txt'e uyar",
+        "Performans optimizasyonlarının merkezi"
+      ],
+      "analogy": "Kargo dağıtıcısı: adres listesini depodan alır, önce adresi haritada bulur (DNS), sonra paketi getirir.",
+      "visual": "Downloader robotu kuyruğun önünden bir URL kapar, DNS kulesine sorar, IP koordinatına ışınlanıp sayfa paketini getirir."
+    },
+    {
+      "id": "dns-resolver",
+      "name": "DNS Resolver — alan adını IP'ye çevirme",
+      "explain": "Bir sayfayı indirmek için URL'in IP adresine çevrilmesi gerekir; HTML Downloader bunun için DNS Resolver'ı çağırır. Örneğin bölümde www.wikipedia.org, 3/5/2019 itibarıyla 198.35.26.96 adresine çözülür. DNS, crawler için bir darboğazdır: birçok DNS arayüzü senkron çalışır ve cevap süresi 10 ms ile 200 ms arasında değişir; bir thread DNS isteği yaparken diğer thread'ler bloklanır.",
+      "key_points": [
+        "URL → IP",
+        "Senkron DNS arayüzleri → darboğaz",
+        "Cevap süresi 10-200 ms",
+        "Çözüm: kendi DNS cache'in"
+      ],
+      "analogy": "Rehberden numara bulmak: her arama öncesi rehbere bakmak yavaş; sık aradığın numaraları telefonuna kaydedersin.",
+      "visual": "Downloader thread'leri DNS gişesinin önünde sıraya dizilir; tek gişe kum saatiyle çalışırken diğerleri kırmızı 'blocked' ile bekler. DNS cache açılınca thread'ler yanlarındaki küçük not defterinden IP okuyup anında geçer."
+    },
+    {
+      "id": "content-parser",
+      "name": "Content Parser — ayrıştırma ve doğrulama",
+      "explain": "İndirilen sayfa ayrıştırılmalı ve doğrulanmalıdır, çünkü bozuk (malformed) sayfalar sorun çıkarabilir ve depolama alanı israf eder. Parser'ı crawl sunucusunun içine koymak taramayı yavaşlatacağı için ayrı bir bileşen olarak tasarlanır.",
+      "key_points": [
+        "Malformed sayfaları yakala",
+        "Depolama israfını önle",
+        "Ayrı bileşen → crawl hızını düşürmez"
+      ],
+      "analogy": "Fabrikada kalite kontrol bandı: bozuk ürün depoya girmeden ayıklanır, ama montaj hattını yavaşlatmamak için ayrı bir istasyondadır.",
+      "visual": "Sayfa paketleri bir tarayıcı kapısından geçer; bozuk olanlar kırmızı yanıp çöpe düşer, sağlamlar yeşil yanıp devam eder."
+    },
+    {
+      "id": "content-seen",
+      "name": "Content Seen? — kopya içerik tespiti",
+      "explain": "Araştırmalara göre web sayfalarının %29'u kopya içeriktir (bölümün ileri kısmında 'yaklaşık %30' olarak da anılır); bu, aynı içeriğin defalarca saklanmasına yol açabilir. 'Content Seen?' veri yapısı, sistemde daha önce saklanmış içeriği tespit ederek gereksiz veriyi ve işlem süresini azaltır. İki HTML'i karakter karakter karşılaştırmak milyarlarca sayfada çok yavaştır; verimli yol iki sayfanın hash değerlerini (checksum) karşılaştırmaktır. Aynı içerik zaten depodaysa sayfa atılır; değilse link çıkarıcıya geçer.",
+      "key_points": [
+        "%29 (~%30) sayfa kopya",
+        "Karakter karakter karşılaştırma yavaş",
+        "Hash/checksum karşılaştırması hızlı",
+        "Kopya → sayfa atılır; yeni → Link Extractor'a"
+      ],
+      "analogy": "Parmak izi kontrolü: iki kişiyi tepeden tırnağa karşılaştırmak yerine parmak izlerine bakmak.",
+      "visual": "Her sayfa paketi küçük bir parmak izi (hash) damgası alır; damga bir parmak izi duvarında aranır. Eşleşme varsa paket sönerek kaybolur, yoksa damga duvara eklenir ve paket ilerler."
+    },
+    {
+      "id": "content-storage",
+      "name": "Content Storage — HTML deposu",
+      "explain": "HTML içeriğinin saklandığı depolama sistemidir. Seçim veri türüne, veri boyutuna, erişim sıklığına ve ömre bağlıdır. Hem disk hem bellek kullanılır: veri seti belleğe sığmayacak kadar büyük olduğu için içeriğin çoğu diskte durur; popüler içerik ise gecikmeyi azaltmak için bellekte tutulur.",
+      "key_points": [
+        "Seçim kriterleri: veri tipi, boyut, erişim sıklığı, ömür",
+        "Çoğunluk diskte",
+        "Popüler içerik bellekte (düşük gecikme)"
+      ],
+      "analogy": "Ev kütüphanesi: çoğu kitap bodrumdaki kolilerde, en çok okunanlar komodinin üstünde.",
+      "visual": "Büyük bir disk silindiri ve üstünde küçük parlak bir RAM kutusu; sık erişilen sayfalar RAM'e yükselir, gerisi diske iner."
+    },
+    {
+      "id": "url-extractor",
+      "name": "URL Extractor (Link Extractor) — link çıkarıcı",
+      "explain": "URL Extractor HTML sayfalarını ayrıştırıp linkleri çıkarır. Sayfadaki göreli yollar (örneğin /wiki/Bir_Sayfa) sitenin önekiyle (örneğin https://en.wikipedia.org) birleştirilerek mutlak URL'lere çevrilir.",
+      "key_points": [
+        "HTML içinden <a href> linklerini topla",
+        "Relative path → absolute URL (önek eklenir)",
+        "Çıkan linkler URL Filter'a gider"
+      ],
+      "analogy": "Bir kitabın dipnotlarındaki kısaltılmış kaynakları tam künyeye çevirmek.",
+      "visual": "HTML kod bloğu ekranda; href değerleri parlayıp dışarı fırlar, önek parçası mıknatıs gibi yapışarak tam URL'e dönüşür."
+    },
+    {
+      "id": "url-filter",
+      "name": "URL Filter — istenmeyen linkleri ele",
+      "explain": "URL filter belirli içerik türlerini, dosya uzantılarını, hatalı linkleri ve 'kara listedeki' sitelerin URL'lerini dışarıda bırakır. Böylece sadece işimize yarayan URL'ler bir sonraki aşamaya geçer.",
+      "key_points": [
+        "Content type / file extension filtresi",
+        "Error links",
+        "Blacklisted sites",
+        "Spider trap'ler için özel filtreler de eklenebilir"
+      ],
+      "analogy": "Kapıdaki güvenlik: davetiyesi olmayanı, yasaklı listedekini içeri almaz.",
+      "visual": "Linkler bir elekten geçer; .jpg, .exe, kırık link ve kara liste ikonu taşıyanlar elekte kalır."
+    },
+    {
+      "id": "url-seen",
+      "name": "URL Seen? — bu URL'i gördük mü?",
+      "explain": "'URL Seen?' daha önce ziyaret edilmiş ya da zaten Frontier'da bekleyen URL'leri takip eden veri yapısıdır. Aynı URL'i birden çok kez eklemek sunucu yükünü artırır ve sonsuz döngülere yol açabilir. Bloom filter ve hash table bu bileşeni gerçeklemenin yaygın teknikleridir. Daha önce işlenmişse hiçbir şey yapılmaz; işlenmemişse URL Frontier'a eklenir.",
+      "key_points": [
+        "Ziyaret edilmiş + Frontier'daki URL'ler",
+        "Tekrar ekleme → yük artışı ve sonsuz döngü riski",
+        "Gerçekleme: bloom filter veya hash table",
+        "URL Storage ile birlikte çalışır"
+      ],
+      "analogy": "Müze ziyaretinde salon kapısındaki 'bu salonu gezdim' damgası: damgalı salona bir daha girmezsin.",
+      "visual": "Linkler bir kontrol noktasına gelir; bilinen URL'ler gri olup kaybolur, yenileri yeşil ışıkla Frontier'a geri döner (döngü oku)."
+    },
+    {
+      "id": "url-storage",
+      "name": "URL Storage — ziyaret edilmiş URL deposu",
+      "explain": "URL Storage, daha önce ziyaret edilmiş URL'leri saklar. 'URL Seen?' kontrolü bu depoya dayanır.",
+      "key_points": [
+        "Visited URL'lerin kalıcı kaydı",
+        "URL Seen? ile birlikte"
+      ],
+      "analogy": "Pasaportundaki vize damgaları: nerelere gittiğinin kalıcı kaydı.",
+      "visual": "URL Seen? kutusunun altında küçük bir silindir; her yeni URL eklenirken silindirde bir çizgi belirir."
+    },
+    {
+      "id": "crawler-workflow",
+      "name": "Web crawler workflow — 11 adımlı akış",
+      "explain": "Bileşenler birleştiğinde akış şöyledir: tohum URL'ler Frontier'a eklenir; HTML Downloader Frontier'dan URL listesi alır, DNS Resolver'dan IP öğrenip indirir; Content Parser sayfayı ayrıştırıp bozuk mu diye bakar; doğrulanan içerik 'Content Seen?' bileşenine gider ve depoda aynısı varsa atılır, yoksa Link Extractor'a geçer; çıkan linkler URL Filter'dan geçer, ardından 'URL Seen?' kontrol eder; daha önce işlenmemiş URL'ler Frontier'a eklenir ve döngü sürer.",
+      "key_points": [
+        "Döngüsel bir pipeline",
+        "İki dedup kapısı: Content Seen? (içerik) ve URL Seen? (adres)",
+        "Frontier hem başlangıç hem dönüş noktası"
+      ],
+      "analogy": "Bir maden hattı: cevher çıkarılır, elenir, saf olanlar ayrılır, içinden yeni damar haritaları çıkar ve yeni kazı noktaları listeye eklenir.",
+      "visual": "Numaralı (1-11) oklarla bağlı bileşen diyagramı; bir sayfa paketi adım adım ilerler, her adımda ilgili kutu yanar ve yan panelde adım açıklaması görünür."
+    },
+    {
+      "id": "dfs-vs-bfs",
+      "name": "DFS vs BFS — web'i graf olarak gezmek",
+      "explain": "Web'i, sayfaların düğüm ve hyperlink'lerin yönlü kenar olduğu bir directed graph olarak düşünebilirsin; tarama bu grafı gezmektir. DFS genelde iyi bir seçim değildir çünkü derinlik çok büyüyebilir. Crawler'lar çoğunlukla FIFO kuyrukla gerçeklenen BFS kullanır. Ancak standart BFS'in iki sorunu vardır: bir sayfadaki linklerin çoğu aynı host'a döner, bu yüzden paralel indirme o host'u isteklerle boğar (impolite); ve standart BFS URL önceliğini dikkate almaz, oysa her sayfa aynı kalite ve önemde değildir.",
+      "key_points": [
+        "Web = directed graph (sayfa=düğüm, link=kenar)",
+        "DFS: derinlik çok büyük olabilir → uygun değil",
+        "BFS: FIFO kuyruk ile",
+        "BFS sorunu 1: aynı host'a yoğunlaşma → impolite",
+        "BFS sorunu 2: öncelik yok"
+      ],
+      "analogy": "DFS, bir mağara koridorunda dibine kadar inmek; dönüş yolunu kaybedebilirsin. BFS, her katı tamamen gezip sonra bir alt kata inmek; ama tek bir binanın tüm odalarına aynı anda koşarsan bina güvenliği seni dışarı atar.",
+      "visual": "Kök düğümü 'site.ornek' olan bir ağaç; DFS modunda örümcek tek dal boyunca çok derine iner (derinlik sayacı fırlar). BFS modunda katman katman yayılır; ama aynı host'tan çıkan onlarca link paralel indirilince host sunucusu kızarıp 'impolite!' balonu çıkarır."
+    },
+    {
+      "id": "politeness-back-queues",
+      "name": "Politeness — back queues ile nezaket",
+      "explain": "Crawler aynı sunucuya kısa sürede çok fazla istek göndermemelidir; aksi halde 'kaba' sayılır, hatta DoS saldırısı gibi algılanabilir. Temel fikir: aynı host'tan aynı anda yalnızca bir sayfa indirmek ve iki indirme arasına gecikme koymaktır. Bu, host adlarını worker thread'lere eşleyerek yapılır. Queue router her kuyruğun (b1..bn) yalnızca tek bir host'un URL'lerini içermesini sağlar; mapping table her host'u bir kuyruğa eşler (örn. host A → b1, host B → b2). Queue selector her worker thread'i bir kuyruğa bağlar; worker yalnızca kendi kuyruğundan, sayfaları birer birer indirir ve araya gecikme koyabilir.",
+      "key_points": [
+        "Aynı host'tan aynı anda tek indirme + aradaki delay",
+        "Queue router: her b kuyruğunda tek host",
+        "Mapping table: host → queue",
+        "Queue selector: worker ↔ queue eşlemesi",
+        "Worker thread: kendi kuyruğundan sırayla indirir"
+      ],
+      "analogy": "Bir apartmanın her dairesine ayrı bir kurye atamak: her kurye yalnızca kendi dairesine, bir paket teslim edip biraz bekleyerek gider; böylece kimse kapısı aralıksız çalınmaz.",
+      "visual": "Queue router bir makas gibi URL'leri host rengine göre ayırıp b1..bn kuyruklarına koyar; yanında mapping table (host → b). Her kuyruğun altında bir worker robotu; robot bir sayfa indirdikten sonra küçük bir kum saati (delay) döner. Aynı host'a ikinci eşzamanlı istek denenirse host sunucusunun stres çubuğu kızarır."
+    },
+    {
+      "id": "priority-front-queues",
+      "name": "Priority — front queues ile önceliklendirme",
+      "explain": "Bir ürünle ilgili rastgele bir forum gönderisi ile o markanın ana sayfası aynı anahtar kelimeyi taşısa da ağırlıkları çok farklıdır; ana sayfayı önce taramak mantıklıdır. URL'ler kullanışlılığa göre önceliklendirilir; bu PageRank, site trafiği, güncelleme sıklığı gibi ölçütlerle ölçülebilir. Prioritizer URL'leri alıp önceliklerini hesaplar. f1..fn kuyruklarının her birinin atanmış bir önceliği vardır. Queue selector, yüksek öncelikli kuyruklara doğru eğilimli (biased) rastgele seçim yapar; yani yüksek öncelikli kuyruklar daha yüksek olasılıkla seçilir.",
+      "key_points": [
+        "Ölçütler: PageRank, web traffic, update frequency",
+        "Prioritizer: önceliği hesaplar",
+        "f1..fn: her kuyruğun önceliği var",
+        "Selector: yüksek önceliğe doğru biased random",
+        "Düşük öncelik de seçilebilir, sadece daha seyrek"
+      ],
+      "analogy": "Acil servis triyajı: kırmızı etiketliler daha sık çağrılır ama sarı etiketliler de unutulmaz.",
+      "visual": "Prioritizer bir terazi; URL kartlarını tartıp f1 (altın), f2 (gümüş), fn (bronz) kuyruklarına atar. Selector bir çarkıfelek; dilim genişlikleri kuyruk ağırlıklarıyla orantılı, her çevirişte bir kuyruğun önündeki URL çıkar."
+    },
+    {
+      "id": "url-frontier-design",
+      "name": "URL Frontier design — front + back queues",
+      "explain": "URL frontier, indirilecek URL'leri tutan ve politeness, URL prioritization ve freshness'ı sağlayan önemli veri yapısıdır. Tam tasarım iki modülden oluşur: front queues önceliklendirmeyi, back queues nezaketi yönetir. Girdi URL'leri önce Prioritizer'dan geçip f1..fn'e dağılır; front queue selector buradan URL seçer; back queue router mapping table'a bakarak URL'i host'una ait b kuyruğuna koyar; back queue selector worker thread'lere kuyruk atar ve worker'lar indirir.",
+      "key_points": [
+        "Front queues = prioritization",
+        "Back queues = politeness",
+        "Sıra: Prioritizer → f1..fn → Front selector → Back router (+Mapping table) → b1..bn → Back selector → Workers",
+        "Tasarım Mercator ve Olston-Najork gibi crawler araştırmalarından esinlenir"
+      ],
+      "analogy": "Havalimanı: önce bilet sınıfına göre ayrılırsın (öncelik), sonra her uçağın kendi kapısına sıra olursun (host başına tek hat).",
+      "visual": "İki katlı bir kuyruk kulesi: üst katta renkli öncelik kuyrukları, ortada bir huni, alt katta host'a göre renkli back queue'lar ve en altta worker robotlar. URL parçacıkları yukarıdan aşağı akar."
+    },
+    {
+      "id": "freshness",
+      "name": "Freshness — tazelik ve recrawl",
+      "explain": "Web sayfaları sürekli eklenir, silinir ve düzenlenir; veri setini taze tutmak için indirilmiş sayfalar periyodik olarak yeniden taranmalıdır. Tüm URL'leri yeniden taramak zaman alıcı ve kaynak yoğundur. Optimizasyon stratejileri: sayfanın güncelleme geçmişine göre recrawl etmek ve önemli sayfaları önceliklendirip daha önce ve daha sık taramak.",
+      "key_points": [
+        "Her şeyi recrawl etmek pahalı",
+        "Update history'ye göre recrawl",
+        "Önemli sayfalar önce ve daha sık"
+      ],
+      "analogy": "Buzdolabı kontrolü: her gün bütün dolabı boşaltmazsın; çabuk bozulan süt ve meyveye sık, konservelere seyrek bakarsın.",
+      "visual": "Her sayfa düğümünün üstünde bir tazelik çubuğu zamanla solar; sık güncellenen sayfalar daha hızlı solar. Recrawl edilen düğümün çubuğu yeniden dolar."
+    },
+    {
+      "id": "frontier-storage",
+      "name": "Storage for URL Frontier — hibrit bellek/disk",
+      "explain": "Gerçek arama motoru taramalarında Frontier'daki URL sayısı yüz milyonları bulabilir. Hepsini bellekte tutmak ne dayanıklı ne ölçeklenebilirdir; hepsini diskte tutmak da diskin yavaşlığı nedeniyle darboğaz yaratır. Çözüm hibrittir: URL'lerin çoğu diskte saklanır, enqueue/dequeue işlemleri için bellekte buffer'lar tutulur ve buffer'daki veri periyodik olarak diske yazılır.",
+      "key_points": [
+        "Yüz milyonlarca URL",
+        "Sadece bellek: dayanıksız, ölçeklenmez",
+        "Sadece disk: yavaş, darboğaz",
+        "Hibrit: disk + bellek buffer, periyodik flush"
+      ],
+      "analogy": "Market kasası: kasanın yanında küçük bir sepet (buffer) var, dolunca depodaki büyük rafa (disk) toplu taşınır.",
+      "visual": "Kuyruğun iki ucunda küçük parlak RAM buffer'ları; ortada büyük bir disk silindiri. Buffer doldukça bir 'flush' animasyonuyla diske boşalır; dequeue tarafındaki buffer diskten toplu olarak dolar."
+    },
+    {
+      "id": "robots-txt",
+      "name": "Robots.txt — Robots Exclusion Protocol",
+      "explain": "Robots.txt, sitelerin crawler'larla iletişim kurduğu bir standarttır ve hangi sayfaların indirilmesine izin verildiğini belirtir. Crawler bir siteyi taramadan önce o sitenin robots.txt dosyasını kontrol edip kurallarına uymalıdır. Dosyayı tekrar tekrar indirmemek için sonuçlar cache'lenir; dosya periyodik olarak indirilip cache'e kaydedilir. Dosyada 'User-agent' satırı hangi bot için kural yazıldığını, 'Disallow' satırları ise o botun giremeyeceği yolları belirtir.",
+      "key_points": [
+        "Taramadan önce robots.txt kontrolü",
+        "User-agent + Disallow kuralları",
+        "Sonuçlar cache'lenir, periyodik yenilenir",
+        "Politeness'ın bir parçası",
+        "Gerçek örnek: amazon.com/robots.txt, Googlebot için /creatorhub/* gibi bazı dizinleri Disallow eder"
+      ],
+      "analogy": "Evin kapısındaki 'Bu odalara girmeyiniz' tabelası: misafir (crawler) önce tabelayı okur.",
+      "visual": "Her site bir ev; kapıda bir tabela (robots.txt). Örümcek eve girmeden tabelayı okur, Disallow edilen odaların kapıları kırmızı kilitlenir. Tabela bir kez okununca örümceğin cebindeki not defterine (cache) kopyalanır."
+    },
+    {
+      "id": "distributed-crawl",
+      "name": "Distributed crawl — dağıtık tarama",
+      "explain": "Yüksek performans için tarama işleri birden çok sunucuya dağıtılır ve her sunucu birden çok thread çalıştırır. URL uzayı küçük parçalara bölünür; her downloader URL'lerin bir alt kümesinden sorumludur. URL Frontier URL'leri bu downloader'lara dağıtır.",
+      "key_points": [
+        "Çok sunucu × çok thread",
+        "URL uzayı partition'lara bölünür",
+        "Her downloader bir alt kümeden sorumlu"
+      ],
+      "analogy": "Büyük bir şehri posta bölgelerine ayırıp her bölgeye ayrı postacı ekibi vermek.",
+      "visual": "URL Frontier'dan çıkan oklar birden çok HTML Downloader sunucusuna yelpaze gibi açılır; her sunucunun içinde küçük thread çubukları döner."
+    },
+    {
+      "id": "dns-cache",
+      "name": "Cache DNS Resolver — DNS önbelleği",
+      "explain": "DNS çağrıları yavaş ve senkron olduğu için crawler'ın darboğazıdır. Kendi DNS cache'ini tutmak, DNS'i sık çağırmayı engelleyen etkili bir hız optimizasyonudur. Cache alan adı → IP eşlemesini tutar ve cron job'larla periyodik olarak güncellenir.",
+      "key_points": [
+        "Domain → IP mapping cache",
+        "Cron job ile periyodik güncelleme",
+        "Thread blokajını büyük ölçüde azaltır"
+      ],
+      "analogy": "Sık aradığın numaraları hızlı arama tuşlarına kaydetmek.",
+      "visual": "DNS kulesinin önündeki kuyruk erir; thread'ler yerel bir 'adres defteri' kutusundan IP okur, arada bir saat ikonu (cron) defteri tazeler."
+    },
+    {
+      "id": "locality",
+      "name": "Locality — coğrafi yakınlık",
+      "explain": "Crawl sunucularını coğrafi olarak dağıtmak, sunucular site host'larına yakın olduğunda indirme süresini kısaltır. Bu tasarım yakınlığı ilkesi crawl sunucuları, cache, kuyruk, depolama gibi bileşenlerin çoğuna uygulanabilir.",
+      "key_points": [
+        "Sunucuları hedef host'lara yakın koy",
+        "Daha düşük indirme gecikmesi",
+        "Cache, queue, storage için de geçerli"
+      ],
+      "analogy": "Mahalle fırını: ekmek, şehrin öbür ucundaki fabrikadan gelmez, köşede pişer.",
+      "visual": "Dünya haritasında crawl sunucuları kıtalara yerleşir; paketlerin kat ettiği yol ve gecikme sayacı kısalır."
+    },
+    {
+      "id": "short-timeout",
+      "name": "Short timeout — kısa zaman aşımı",
+      "explain": "Bazı web sunucuları çok yavaş yanıt verir ya da hiç vermez. Uzun beklemeleri önlemek için maksimum bekleme süresi belirlenir; host bu süre içinde cevap vermezse crawler o işi bırakıp başka sayfalara geçer.",
+      "key_points": [
+        "Maksimum bekleme süresi tanımla",
+        "Süre dolunca işi bırak, başka sayfaya geç",
+        "Worker'ların takılı kalmasını önler"
+      ],
+      "analogy": "Kapıyı çaldın, kimse açmıyor: belli bir süre bekleyip bir sonraki adrese geçersin.",
+      "visual": "Worker'ın üstünde geri sayan bir halka; halka sıfırlanınca worker sayfayı bırakır ve yeni URL'e atlar."
+    },
+    {
+      "id": "robustness",
+      "name": "Robustness — sağlamlık teknikleri",
+      "explain": "Sağlamlığı artırmak için dört yaklaşım vardır. Consistent hashing yükü downloader'lar arasında dağıtır ve yeni downloader sunucusu eklemeyi/çıkarmayı kolaylaştırır. Crawl durumu ve veriler bir depolama sistemine yazılır; kesintiye uğrayan tarama kaydedilen durum ve veriler yüklenerek kolayca yeniden başlatılır. Büyük sistemlerde hatalar kaçınılmaz olduğundan exception handling ile sistem çökmeden hatalar zarifçe ele alınır. Data validation da sistem hatalarını önlemenin önemli bir yoludur.",
+      "key_points": [
+        "Consistent hashing (Bölüm 5): yük dağıtımı + sunucu ekle/çıkar",
+        "Save crawl states and data: kaldığın yerden devam",
+        "Exception handling: hata sistemi çökertmesin",
+        "Data validation"
+      ],
+      "analogy": "Uzun bir yolculukta düzenli 'kayıt noktası' alan bir video oyunu: elektrik kesilse bile kaldığın yerden devam edersin.",
+      "visual": "Downloader'lar bir hash halkasında; biri kırmızı patlayınca komşusu işini devralır. Ekranın köşesinde periyodik 'checkpoint kaydedildi' ikonu; sistem çökünce son checkpoint'ten yeniden yüklenir."
+    },
+    {
+      "id": "extensibility",
+      "name": "Extensibility — modül tak, genişlet",
+      "explain": "Neredeyse her sistem evrildiği için tasarımın yeni içerik türlerini destekleyecek kadar esnek olması hedeflenir. Crawler yeni modüller takılarak genişletilir. Örnekler: PNG dosyalarını indirmek için bir PNG Downloader modülü eklemek ve telif/marka ihlallerini önlemek için web'i izleyen bir Web Monitor modülü eklemek.",
+      "key_points": [
+        "Plug-in modül mimarisi",
+        "PNG Downloader örneği",
+        "Web Monitor örneği",
+        "Yeni tür için tüm sistemi yeniden tasarlama gerekmez"
+      ],
+      "analogy": "LEGO gövdesi: yeni bir parça eklemek için tüm yapıyı yıkmazsın, uygun yuvaya takarsın.",
+      "visual": "Link Extractor'ın yanında boş modül yuvaları; oyuncu 'PNG Downloader' ve 'Web Monitor' bloklarını sürükleyip takar, yeni boru hattı yanıp akmaya başlar."
+    },
+    {
+      "id": "problematic-content",
+      "name": "Detect and avoid problematic content — sorunlu içerik",
+      "explain": "Üç tür sorunlu içerik vardır. Redundant content: sayfaların yaklaşık %30'u kopyadır; hash veya checksum ile tespit edilir. Spider trap: crawler'ı sonsuz döngüye sokan sayfalardır, örneğin sonsuza kadar derinleşen /foo/bar/foo/bar/... gibi dizin yapıları; maksimum URL uzunluğu koyarak bunlardan kaçınılabilir. Herkese uyan tek bir çözüm yoktur; tuzaklı siteler alışılmadık derecede çok sayfa üretmeleriyle fark edilir, otomatik algoritma geliştirmek zordur, ama bir kullanıcı elle doğrulayıp siteyi hariç tutabilir veya özel URL filtreleri uygulayabilir. Data noise: reklamlar, kod parçacıkları, spam URL'ler gibi az değerli içerik mümkünse dışlanmalıdır.",
+      "key_points": [
+        "Redundant: ~%30 kopya → hash/checksum",
+        "Spider trap: sonsuz döngü → max URL uzunluğu, manuel tespit, özel filtre",
+        "Tuzak belirtisi: siteden anormal çok sayfa keşfi",
+        "Data noise: reklam, kod parçası, spam URL → dışla"
+      ],
+      "analogy": "Aynalı labirent: içeri giren sonsuz yansımada kaybolur; akıllı gezgin 'bu koridor fazla uzun' diye ip bağlayıp geri döner.",
+      "visual": "Örümcek bir siteye girer, URL çubuğu /foo/bar/foo/bar/... diye uzar ve site için keşfedilen sayfa sayacı anormal yükselir; max uzunluk sınırına çarpınca bir bariyer belirir. Reklam ve spam parçacıkları gri toz gibi süzgece takılır."
+    },
+    {
+      "id": "crawler-wrapup",
+      "name": "Wrap-up talking points — ekstra başlıklar",
+      "explain": "Zaman kalırsa konuşulabilecek başlıklar: Server-side rendering (dynamic rendering): birçok site linkleri JavaScript/AJAX ile anlık üretir; sayfayı doğrudan indirip ayrıştırırsan bu linkleri göremezsin, bu yüzden önce sunucu tarafında render edilir. Anti-spam bileşeni ile düşük kaliteli ve spam sayfaları filtrelemek (sınırlı depolama ve kaynak). Veri katmanında replication ve sharding. Horizontal scaling: büyük taramada yüzlerce hatta binlerce sunucu gerekir ve anahtar sunucuları stateless tutmaktır. Availability, consistency, reliability. Ve analytics: veri toplama ve analiz ince ayarın temel malzemesidir.",
+      "key_points": [
+        "Server-side / dynamic rendering (JS ile üretilen linkler)",
+        "Anti-spam: kalitesiz sayfaları ele",
+        "DB replication & sharding",
+        "Horizontal scaling: stateless sunucular",
+        "Availability, consistency, reliability",
+        "Analytics"
+      ],
+      "analogy": "Ana yemek bitti, şimdi tatlı menüsü: her biri ayrı bir lezzet derinliği katar.",
+      "visual": "Tamamlanmış crawler diyagramının etrafında altı rozet yuvası; oyuncu doğru rozeti doğru bileşene (ör. render motoru Content Parser'ın önüne, anti-spam URL Filter'ın yanına) sürükler."
+    }
+  ],
+  "flows": [
+    {
+      "name": "Web crawler iş akışı (Figure 9-4, 11 adım)",
+      "steps": [
+        "1) Seed URL'ler URL Frontier'a eklenir.",
+        "2) HTML Downloader, URL Frontier'dan bir URL listesi çeker.",
+        "3) HTML Downloader, DNS Resolver'dan URL'lerin IP adreslerini alır ve indirmeye başlar.",
+        "4) Content Parser HTML sayfalarını ayrıştırır ve bozuk olup olmadıklarını kontrol eder.",
+        "5) Ayrıştırılıp doğrulanan içerik 'Content Seen?' bileşenine geçer.",
+        "6) 'Content Seen?' sayfanın Content Storage'da olup olmadığına bakar: varsa (aynı içerik başka URL'de işlenmiş) sayfa atılır; yoksa Link Extractor'a geçer.",
+        "7) Link Extractor HTML sayfalarından linkleri çıkarır.",
+        "8) Çıkarılan linkler URL Filter'a gönderilir.",
+        "9) Filtrelenen linkler 'URL Seen?' bileşenine geçer.",
+        "10) 'URL Seen?' URL'in URL Storage'da olup olmadığına bakar; varsa daha önce işlenmiştir, hiçbir şey yapılmaz.",
+        "11) URL daha önce işlenmemişse URL Frontier'a eklenir ve döngü devam eder."
+      ]
+    },
+    {
+      "name": "URL Frontier içi akış (Figure 9-8)",
+      "steps": [
+        "Girdi URL'leri Prioritizer'a gelir; Prioritizer önceliği hesaplar.",
+        "URL, önceliğine göre front queue'lardan birine (f1..fn) konur.",
+        "Front queue selector, yüksek öncelikli kuyruklara eğilimli rastgele seçimle bir URL çıkarır.",
+        "Back queue router, Mapping Table'a bakarak URL'in host'una ait back queue'yu (b1..bn) bulur ve URL'i oraya koyar.",
+        "Back queue selector her worker thread'i bir back queue'ya bağlar.",
+        "Worker thread kendi kuyruğundaki URL'leri sırayla indirir; aynı host'a iki indirme arasına gecikme koyar."
+      ]
+    },
+    {
+      "name": "Link çıkarma akışı (Figure 9-3)",
+      "steps": [
+        "Link Extractor indirilen HTML'deki <a href> değerlerini bulur.",
+        "Göreli yollar (/wiki/...) sitenin öneki (https://en.wikipedia.org) ile birleştirilerek mutlak URL yapılır.",
+        "Mutlak URL listesi URL Filter'a aktarılır."
+      ]
+    },
+    {
+      "name": "Frontier depolama (hibrit)",
+      "steps": [
+        "Enqueue edilen URL'ler önce bellekteki buffer'a yazılır.",
+        "Buffer periyodik olarak diske boşaltılır (URL'lerin çoğu diskte durur).",
+        "Dequeue için URL'ler diskten toplu olarak bellek buffer'ına okunur ve oradan verilir."
+      ]
+    }
+  ],
+  "numbers": [
+    {
+      "label": "Aylık indirilen sayfa",
+      "value": "1 milyar sayfa / ay",
+      "note": "Tüm kapasite hesaplarının tabanı."
+    },
+    {
+      "label": "QPS",
+      "value": "1.000.000.000 / 30 gün / 24 saat / 3600 sn ≈ 400 sayfa/sn",
+      "note": "Downloader filosunun ortalama hızı (kesin hesap ≈ 386)."
+    },
+    {
+      "label": "Peak QPS",
+      "value": "2 × QPS = 800",
+      "note": "Tepe yük için kapasite planı."
+    },
+    {
+      "label": "Ortalama sayfa boyutu",
+      "value": "500 KB",
+      "note": "Depolama tahmininin varsayımı."
+    },
+    {
+      "label": "Aylık depolama",
+      "value": "1 milyar × 500 KB = 500 TB",
+      "note": "Content Storage'ın aylık büyümesi."
+    },
+    {
+      "label": "5 yıllık depolama",
+      "value": "500 TB × 12 ay × 5 yıl = 30 PB",
+      "note": "5 yıl saklama gereksinimi için toplam."
+    },
+    {
+      "label": "Kopya içerik oranı",
+      "value": "%29 (yaklaşık %30)",
+      "note": "'Content Seen?' bileşeninin gerekçesi."
+    },
+    {
+      "label": "DNS cevap süresi",
+      "value": "10 ms – 200 ms",
+      "note": "Senkron DNS çağrıları thread'leri bloklar → DNS cache gerekçesi."
+    },
+    {
+      "label": "DNS örneği",
+      "value": "www.wikipedia.org → 198.35.26.96 (3/5/2019 itibarıyla)",
+      "note": "URL → IP çözümlemesinin somut örneği."
+    },
+    {
+      "label": "Frontier'daki URL sayısı (gerçek dünya)",
+      "value": "Yüz milyonlarca",
+      "note": "Hibrit (bellek buffer + disk) depolama gerekçesi."
+    },
+    {
+      "label": "Büyük ölçekli tarama sunucu sayısı",
+      "value": "Yüzlerce hatta binlerce sunucu",
+      "note": "Horizontal scaling ve stateless sunucu gereği."
+    }
+  ],
+  "tradeoffs": [
+    {
+      "topic": "Graf gezinme stratejisi: DFS mi BFS mi?",
+      "options": [
+        {
+          "name": "DFS (Depth-first search)",
+          "pros": [
+            "Basit özyinelemeli gezinme"
+          ],
+          "cons": [
+            "Derinlik çok büyüyebilir; crawler için genelde kötü seçim"
+          ]
+        },
+        {
+          "name": "BFS (Breadth-first search, FIFO kuyruk)",
+          "pros": [
+            "Crawler'larda yaygın",
+            "FIFO kuyrukla kolay gerçekleme"
+          ],
+          "cons": [
+            "Aynı host'a yoğunlaşma → impolite",
+            "Standart haliyle URL önceliğini dikkate almaz"
+          ]
+        }
+      ],
+      "verdict": "BFS kullan ama düz FIFO yerine politeness (back queues) ve priority (front queues) ekleyen bir URL Frontier ile."
+    },
+    {
+      "topic": "URL Frontier depolama: bellek mi disk mi?",
+      "options": [
+        {
+          "name": "Tamamen bellek",
+          "pros": [
+            "Hızlı"
+          ],
+          "cons": [
+            "Dayanıklı değil (çökmede kaybolur)",
+            "Yüz milyonlarca URL için ölçeklenmez"
+          ]
+        },
+        {
+          "name": "Tamamen disk",
+          "pros": [
+            "Kapasite sorunu yok",
+            "Kalıcı"
+          ],
+          "cons": [
+            "Yavaş, taramada darboğaz olur"
+          ]
+        },
+        {
+          "name": "Hibrit: disk + bellek buffer",
+          "pros": [
+            "Kapasite diskten, hız buffer'dan",
+            "Periyodik flush ile disk G/Ç maliyeti düşer"
+          ],
+          "cons": [
+            "Buffer flush edilmeden çökme olursa son veriler riskte (bu yüzden crawl state kaydı önemli)"
+          ]
+        }
+      ],
+      "verdict": "Bölümün seçimi hibrit: URL'lerin çoğu diskte, enqueue/dequeue için bellekte buffer."
+    },
+    {
+      "topic": "Kopya içerik tespiti",
+      "options": [
+        {
+          "name": "Karakter karakter karşılaştırma",
+          "pros": [
+            "Kesin sonuç"
+          ],
+          "cons": [
+            "Milyarlarca sayfada çok yavaş"
+          ]
+        },
+        {
+          "name": "Hash / checksum karşılaştırma",
+          "pros": [
+            "Hızlı ve verimli"
+          ],
+          "cons": [
+            "Hash hesaplama ve hash deposu gerektirir"
+          ]
+        }
+      ],
+      "verdict": "Ölçekte hash/checksum karşılaştırması."
+    },
+    {
+      "topic": "Content Storage: disk mi bellek mi?",
+      "options": [
+        {
+          "name": "Disk",
+          "pros": [
+            "Devasa veri setine sığar"
+          ],
+          "cons": [
+            "Daha yüksek gecikme"
+          ]
+        },
+        {
+          "name": "Bellek",
+          "pros": [
+            "Düşük gecikme"
+          ],
+          "cons": [
+            "Pahalı, veri setinin tamamı sığmaz"
+          ]
+        }
+      ],
+      "verdict": "İkisi birlikte: içeriğin çoğu diskte, popüler içerik bellekte."
+    },
+    {
+      "topic": "Content Parser'ın yeri",
+      "options": [
+        {
+          "name": "Crawl sunucusunun içinde",
+          "pros": [
+            "Daha az bileşen"
+          ],
+          "cons": [
+            "Taramayı yavaşlatır"
+          ]
+        },
+        {
+          "name": "Ayrı bileşen",
+          "pros": [
+            "Crawl hızı korunur",
+            "Bağımsız ölçeklenir"
+          ],
+          "cons": [
+            "Ek bileşen ve veri aktarımı"
+          ]
+        }
+      ],
+      "verdict": "Bölüm parser'ı ayrı bileşen yapar."
+    }
+  ],
+  "simulation": {
+    "title": "Örümcek Filosu: Nazik, Hızlı, Tuzaksız",
+    "goal": "5 dakikalık oturumda (300 tick) en az 1.500 benzersiz ve geçerli HTML sayfasını Content Storage'a kaydet; bu sırada (a) hiçbir host'un 'nezaket ihlali' sayacı 3'ü geçmesin, (b) depolanan kopya içerik oranı %2'nin altında kalsın, (c) yüksek öncelikli (altın) sayfaların en az %80'i ilk 100 tick içinde indirilsin, (d) örümcek tuzağında 50'den fazla sayfa harcanmasın. 4 koşul = 3 yıldız, 3 koşul = 2 yıldız, 2 koşul = 1 yıldız.",
+    "mechanic": "2D canvas'ta Figure 9-2'deki pipeline soldan sağa çizilir ve sağdan Frontier'a geri dönen bir döngü oku vardır: Seed URLs → URL Frontier (iç yapısı genişletilebilir) → HTML Downloader'lar → DNS Resolver (yukarıda) → Content Parser → Content Seen? (+Content Storage) → Link Extractor → URL Filter → URL Seen? (+URL Storage) → Frontier. Sağ tarafta 'web dünyası': renkli host'lar (gezegen/ada olarak), her host'un üzerinde sayfa düğümleri ve stres çubuğu. Oyuncu kontrolleri: (1) Başlangıçta 3 tohum URL seç (locality veya topic bazlı seçenek kartları; bazı tohumlar çok link açar, bazıları çıkmaz sokak). (2) 'Gezinme modu' anahtarı: DFS / BFS (düz FIFO) / Akıllı Frontier. (3) Akıllı Frontier'da front queue sayısı (1-5) ve selector ağırlıkları slider'ları; back queue host başına politeness delay slider'ı. (4) Worker thread sayısı (1-16) ve downloader sunucu sayısı. (5) Toggle'lar: DNS cache, robots.txt'e uy (+cache), Content Seen? (hash), URL Seen? (bloom filter / hash table), maksimum URL uzunluğu (slider), short timeout (slider), Content Parser doğrulaması. (6) 'Modül tak' yuvası: PNG Downloader / Web Monitor (bonus görevler). Her tick'te: worker'lar Frontier'dan URL alır; DNS cache kapalıysa her istek 10-200 ms rastgele DNS gecikmesi alır ve bu sürede diğer thread'ler bloklanır (gri). Sayfa indirilir (yavaş host'ta timeout dolarsa iş bırakılır), parser bozuk sayfayı eler, Content Seen? hash'i kontrol eder, link extractor yeni linkleri çıkarır (göreli → mutlak), filter ve URL Seen? süzgecinden geçen yeni URL'ler Frontier'a döner. Olaylar: 'Kopya ordusu' (aynı içeriği farklı URL'lerle sunan host), 'Örümcek tuzağı' (/a/b/a/b/... sonsuz derinleşen site), 'Robots yasağı' (bir host'un bazı yolları Disallow), 'Ölü sunucu' (hiç cevap vermeyen host), 'Downloader çöktü' (consistent hashing açıksa yük komşuya geçer; crawl state kaydı açıksa kaldığı yerden devam eder, değilse o downloader'ın kuyruğu kaybolur), 'Freshness dalgası' (bazı popüler sayfalar güncellenir; recrawl önceliği verilen sayfalar puan kazandırır). Başarısızlık görselleri: aynı host'a aynı anda 2+ istek veya delay'den kısa aralık → host stres çubuğu kırmızı ve 'impolite!' balonu, ihlal sayacı +1; Disallow yoluna girilirse ceza; tuzakta harcanan sayfalar mor sayaçta birikir; kopya içerik depoya girerse depo silindirinde gri leke. Skor: benzersiz geçerli sayfa × öncelik çarpanı (altın 3, gümüş 2, bronz 1) − ihlaller × 20 − kopya × 5 − tuzak sayfası × 2.",
+    "params": "tick = 1 sn; web dünyası: 40 host, host başına 20-400 sayfa, sayfa başına 3-15 link (linklerin ~%80'i aynı host'a), %29 içerik kopyası, %5 bozuk HTML, 1 örümcek tuzağı host'u, 2 ölü host, 3 host'ta robots.txt Disallow kuralı; öncelik sınıfları: %10 altın, %30 gümüş, %60 bronz; DNS gecikmesi 10-200 ms uniform (cache hit 0 ms, cache her 60 tick'te cron ile yenilenir); varsayılan politeness delay 2 tick; varsayılan timeout 3 tick; max URL uzunluğu varsayılan 120 karakter; worker sayısı varsayılan 8; front queue sayısı 3 ağırlıklar 6:3:1; Frontier bellek buffer'ı 200 URL, flush periyodu 10 tick.",
+    "logic": "FRONTIER: enqueue(url): p = prioritizer(url) (PageRank/trafik/güncelleme sıklığı yerine oyun içi sınıf: altın/gümüş/bronz) → front[p].push(url). FRONT_SELECT(): kuyruk i'yi ağırlık w_i ile orantılı olasılıkla seç (boş kuyrukları atla) → url = front[i].shift(). BACK_ROUTE(url): h = host(url); if !mapping.has(h): mapping.set(h, boş bir back queue ya da yeni) ; back[mapping.get(h)].push(url). Değişmez kural: her back queue yalnızca tek host içerir. BACK_SELECT: her worker bir back queue'ya bağlanır; worker yalnızca kendi kuyruğundan alır. WORKER tick: if now < lastFetch[h] + delay → bekle; else url = queue.shift(); if robotsCache[h] yoksa veya süresi dolduysa robots.txt'i indir ve cache'le; if disallowed(url) → atla; ip = dnsCacheOn && dnsCache.has(h) ? dnsCache[h] : (blokla rand(10,200)ms; dnsCache[h]=ip); fetch with timeout T: cevap yoksa → iş bırak, sonraki URL. lastFetch[h]=now. PIPELINE: if !parse(page).valid → at. hc = hash(page.content); if contentSeen.has(hc) → at (kopya); else contentSeen.add(hc); storage.put(page). links = extract(page).map(toAbsolute(prefix)). for l in links: if filter.reject(l) (uzantı/hatalı/kara liste/len(l) > MAX_URL_LEN) → at; if urlSeen.has(l) → hiçbir şey yapma; else urlSeen.add(l); FRONTIER.enqueue(l). URL Seen? kapsamı: ziyaret edilmiş + Frontier'da bekleyen URL'ler. DFS modu: tek yığın (stack), BFS modu: tek FIFO kuyruk ve paralel worker'lar host ayrımı olmadan çeker (nezaket ihlalleri doğal olarak oluşur). ROBUSTNESS: downloader'lar consistent hash ring üzerinde; biri düşerse aralığı saat yönündeki sonraki downloader'a geçer; checkpointOn ise her 20 tick'te Frontier + urlSeen durumu kaydedilir ve çöküşte geri yüklenir. FRESHNESS: her sayfanın updateRate'i var; recrawl kuyruğu update history'ye ve önceliğe göre sıralanır.",
+    "teaches": [
+      "url-frontier-design",
+      "politeness-back-queues",
+      "priority-front-queues",
+      "dfs-vs-bfs",
+      "dns-cache",
+      "robots-txt",
+      "content-seen",
+      "url-seen",
+      "problematic-content",
+      "short-timeout",
+      "robustness",
+      "freshness",
+      "frontier-storage",
+      "extensibility",
+      "crawler-workflow",
+      "seed-urls"
+    ],
+    "three_d": "Web dünyasını Three.js ile 3D bir 'link galaksisi' olarak göster: her host renkli bir gezegen kümesi, sayfalar küçük yıldızlar, linkler ince ışık iplikleri. Örümcek dronları (worker'lar) iplikler boyunca uçar; BFS modunda tüm dronların aynı gezegene üşüştüğü ve gezegenin kırmızıya döndüğü görülür, Akıllı Frontier'da her dron farklı gezegene dağılır. Örümcek tuzağı, içine doğru sonsuz uzayan bir spiral tünel olarak modellenir. Kamera yörüngede döndürülebilir."
+  },
+  "mini_interactions": [
+    {
+      "concept": "crawler-workflow",
+      "type": "drag-order",
+      "spec": "11 adımlı akışı sırala. Doğru sıra: 1) Seed URL'leri Frontier'a ekle; 2) HTML Downloader Frontier'dan URL listesi çeker; 3) DNS Resolver'dan IP alıp indirir; 4) Content Parser ayrıştırır ve bozuk mu kontrol eder; 5) İçerik 'Content Seen?'e geçer; 6) 'Content Seen?' depoda var mı bakar (varsa at, yoksa devam); 7) Link Extractor linkleri çıkarır; 8) Linkler URL Filter'a gider; 9) Filtrelenen linkler 'URL Seen?'e gider; 10) 'URL Seen?' URL Storage'da var mı bakar (varsa hiçbir şey yapma); 11) Yeni URL Frontier'a eklenir."
+    },
+    {
+      "concept": "url-frontier-design",
+      "type": "drag-order",
+      "spec": "URL Frontier bileşenlerini yukarıdan aşağıya doğru diz. Doğru sıra: Prioritizer → Front queues f1..fn → Front queue selector → Back queue router (+ Mapping Table) → Back queues b1..bn → Back queue selector → Worker threads. Ek soru: 'Hangi modül prioritization'ı yönetir?' → Front queues; 'Hangi modül politeness'ı yönetir?' → Back queues."
+    },
+    {
+      "concept": "politeness-back-queues",
+      "type": "sort-into-buckets",
+      "spec": "Gelen 12 URL kartını (4 farklı host: kum.ornek, dalga.ornek, ruzgar.ornek, tas.ornek; her birinden 3 URL, karışık sırada) mapping table'a göre b1..b4 kuyruklarına yerleştir. Mapping: kum.ornek → b1, dalga.ornek → b2, ruzgar.ornek → b3, tas.ornek → b4. Doğru cevap: her kuyrukta yalnızca o host'un 3 URL'i. Sonra 'aynı anda b1'den iki worker çekebilir mi?' sorusu: Hayır — her worker yalnızca kendi kuyruğundan, birer birer ve aralarına gecikme koyarak indirir."
+    },
+    {
+      "concept": "crawler-estimation",
+      "type": "calculator",
+      "spec": "Slider'lar: aylık sayfa (varsayılan 1 milyar), ortalama sayfa boyutu (varsayılan 500 KB), saklama yılı (varsayılan 5), peak çarpanı (varsayılan 2). Çıktılar: QPS = sayfa / (30×24×3600) ≈ 400 (kesin 385,8; bölüm ~400'e yuvarlar), Peak = 2 × QPS = 800, aylık depolama = 500 TB, toplam = aylık × 12 × yıl = 30 PB. Oyuncudan önce tahmin girmesi istenir; ±%10 içinde doğru kabul."
+    },
+    {
+      "concept": "problematic-content",
+      "type": "sort-into-buckets",
+      "spec": "Her kartı doğru soruna ve çözüme eşleştir. Kovalar: 'Redundant content → hash/checksum', 'Spider trap → max URL uzunluğu / manuel tespit / özel URL filtresi', 'Data noise → dışla'. Kartlar: 'Aynı makale 5 farklı URL'de' → Redundant; 'site.ornek/foo/bar/foo/bar/foo/bar/...' → Spider trap; 'Bir siteden anormal çok sayfa keşfediliyor' → Spider trap; 'Reklam blokları' → Data noise; 'Kod parçacıkları' → Data noise; 'Spam URL'ler' → Data noise; 'Sayfaların ~%30'u kopya' → Redundant."
+    },
+    {
+      "concept": "dfs-vs-bfs",
+      "type": "toggle + step-animation",
+      "spec": "Kökü 'merkez.ornek' olan ve her sayfası aynı host'a 3 link veren bir ağaç. DFS seçilince örümcek tek dal boyunca 10+ seviye derine iner, derinlik sayacı kırmızı yanar ('derinlik çok büyük'). BFS (düz FIFO) seçilince katman katman yayılır ama 8 paralel worker'ın hepsi merkez.ornek'e istek atar → host stres çubuğu dolar, 'impolite' uyarısı. 'Akıllı Frontier' seçilince host başına tek worker + delay ile stres düşük kalır ve altın öncelikli sayfalar önce gelir. Doğru çıkarım: crawler'lar BFS kullanır ama politeness ve priority ekleyen URL Frontier ile."
+    }
+  ],
+  "quiz": [
+    {
+      "q": "Crawler ayda 1 milyar sayfa indiriyor. Bölümün yuvarlamasıyla ortalama QPS ve peak QPS kaçtır?",
+      "options": [
+        "~40 ve ~80",
+        "~4.000 ve ~8.000",
+        "~400 ve ~800",
+        "~400 ve ~1.200"
+      ],
+      "answer": 2,
+      "explain": "1.000.000.000 / (30 × 24 × 3600) ≈ 386 → ~400; peak = 2 × QPS = 800. ~400/1.200 cazip ama bölüm peak'i 3 değil 2 katı alır."
+    },
+    {
+      "q": "Ortalama sayfa 500 KB, ayda 1 milyar sayfa ve veri 5 yıl saklanacak. Toplam depolama ne kadardır?",
+      "options": [
+        "30 PB",
+        "500 TB",
+        "6 PB",
+        "2,5 PB"
+      ],
+      "answer": 0,
+      "explain": "Aylık 1 milyar × 500 KB = 500 TB; 500 TB × 12 × 5 = 30.000 TB = 30 PB. 500 TB yalnızca bir aylık veridir; 2,5 PB ise ay yerine yıl sayısıyla çarpma hatasıdır."
+    },
+    {
+      "q": "Web'i bir directed graph olarak düşünürsek, crawler'lar neden genellikle DFS yerine BFS tercih eder?",
+      "options": [
+        "DFS paralelleştirilemez",
+        "DFS'te derinlik çok büyüyebilir",
+        "BFS otomatik olarak nazik (polite) taramadır",
+        "BFS URL önceliğini kendiliğinden dikkate alır"
+      ],
+      "answer": 1,
+      "explain": "Bölüm DFS'in derinliğinin çok büyüyebileceğini söyler. BFS'in nazik olduğu ya da önceliği gözettiği iddiaları yanlıştır; tam tersine standart BFS'in iki sorunu tam olarak bunlardır."
+    },
+    {
+      "q": "Düz FIFO BFS ile çalışan crawler'ın 16 thread'i, linklerin çoğu aynı host'a döndüğü için bir haber sitesine saniyede binlerce istek atıyor. Bölümün çözümü nedir?",
+      "options": [
+        "Thread sayısını 1'e indirmek",
+        "DFS'e geçmek",
+        "Host'u kara listeye almak",
+        "Host → kuyruk eşlemesi yapan back queue'lar: her kuyruk tek host, worker'lar kendi kuyruğundan tek tek ve gecikmeli indirir"
+      ],
+      "answer": 3,
+      "explain": "Politeness, mapping table + queue router ile her host'u ayrı bir FIFO kuyruğa ayırıp her worker'ı tek kuyruğa bağlayarak sağlanır; indirmeler arasına gecikme konabilir. Thread sayısını 1'e indirmek nezaket sağlar ama ölçeklenebilirliği öldürür."
+    },
+    {
+      "q": "URL Frontier tasarımında front queues ve back queues sırasıyla neyi yönetir?",
+      "options": [
+        "Prioritization ve politeness",
+        "Politeness ve prioritization",
+        "Freshness ve deduplication",
+        "DNS çözümleme ve indirme"
+      ],
+      "answer": 0,
+      "explain": "Front queues (Prioritizer + f1..fn) önceliklendirmeyi, back queues (router + mapping table + b1..bn) nezaketi yönetir. İkincisi aynı kavramların ters çevrilmiş hâlidir."
+    },
+    {
+      "q": "Front queue selector bir kuyruk seçerken nasıl davranır?",
+      "options": [
+        "Her zaman en yüksek öncelikli kuyruğu boşalana kadar seçer",
+        "Kuyrukları sırayla (round-robin) eşit seçer",
+        "Yüksek öncelikli kuyruklara eğilimli (biased) rastgele seçim yapar",
+        "En uzun kuyruğu seçer"
+      ],
+      "answer": 2,
+      "explain": "Bölüme göre selector, yüksek öncelikli kuyruklara doğru ağırlıklı rastgele seçim yapar; yüksek öncelikliler daha olası seçilir ama diğerleri de seçilebilir. 'Her zaman en yüksek' seçeneği cazip ama düşük öncelikli sayfaları sonsuza dek aç bırakırdı ve bölümün tanımı değildir."
+    },
+    {
+      "q": "Crawler thread'leri sürekli DNS çağrılarında bloklanıyor; DNS cevapları 10-200 ms sürüyor. En etkili optimizasyon hangisidir?",
+      "options": [
+        "Timeout'u uzatmak",
+        "Alan adı → IP eşlemesini tutan ve cron job'larla periyodik güncellenen kendi DNS cache'ini kurmak",
+        "Content Parser'ı crawl sunucusuna taşımak",
+        "URL Seen? için bloom filter kullanmak"
+      ],
+      "answer": 1,
+      "explain": "DNS çağrıları senkron olduğu için thread'leri bloklar; DNS cache bu çağrıları büyük ölçüde ortadan kaldırır ve cron ile tazelenir. Bloom filter tekrar URL kontrolünü hızlandırır ama DNS darboğazını çözmez."
+    },
+    {
+      "q": "Sayfaların ~%29'u kopya içerik. 'Content Seen?' bileşeni iki sayfayı ölçekte verimli biçimde nasıl karşılaştırır?",
+      "options": [
+        "Karakter karakter karşılaştırarak",
+        "URL'lerini karşılaştırarak",
+        "Sayfa boyutlarını karşılaştırarak",
+        "Sayfaların hash değerlerini karşılaştırarak"
+      ],
+      "answer": 3,
+      "explain": "Karakter karakter karşılaştırma milyarlarca sayfada çok yavaştır; bölüm hash değerlerini karşılaştırmayı önerir. URL karşılaştırmak 'URL Seen?'in işidir; aynı içerik farklı URL'lerde olabilir."
+    },
+    {
+      "q": "Crawler 'pusula.ornek/a/b/a/b/a/b/...' biçiminde sonsuz derinleşen bir siteye takıldı. Bölüm hangi önlemi önerir?",
+      "options": [
+        "Maksimum URL uzunluğu belirlemek; gerekirse siteyi elle tespit edip hariç tutmak veya özel URL filtresi uygulamak",
+        "DNS cache'i temizlemek",
+        "301 redirect kullanmak",
+        "Content Storage'ı belleğe taşımak"
+      ],
+      "answer": 0,
+      "explain": "Spider trap'ler maksimum URL uzunluğu ile önlenebilir; tek bir evrensel çözüm yoktur, ama anormal sayıda sayfa üreten siteler elle tespit edilip dışlanabilir veya özel filtre uygulanabilir. Diğer seçenekler tuzakla ilgisizdir."
+    },
+    {
+      "q": "Frontier'da yüz milyonlarca URL var. Bölümün depolama yaklaşımı hangisidir?",
+      "options": [
+        "Hepsi bellekte, çünkü disk yavaştır",
+        "Hepsi diskte, çünkü bellek pahalıdır",
+        "Çoğu diskte; enqueue/dequeue için bellekte buffer, buffer periyodik olarak diske yazılır",
+        "Her URL ayrı bir veritabanı satırında, cache olmadan"
+      ],
+      "answer": 2,
+      "explain": "Sadece bellek dayanıksız ve ölçeklenemez, sadece disk ise darboğaz olur; hibrit yaklaşım kapasiteyi diskten, hızı bellek buffer'larından alır."
+    },
+    {
+      "q": "Pusula ileride PNG görsellerini de taramak ve telif ihlallerini izlemek istiyor. Hangi tasarım özelliği bunu tüm sistemi yeniden yazmadan mümkün kılar?",
+      "options": [
+        "Politeness",
+        "Extensibility: PNG Downloader ve Web Monitor gibi yeni modülleri takmak",
+        "Freshness",
+        "Locality"
+      ],
+      "answer": 1,
+      "explain": "Extensibility, yeni içerik türleri için modül takarak minimum değişiklikle genişlemeyi sağlar; bölüm tam olarak PNG Downloader ve Web Monitor örneklerini verir."
+    },
+    {
+      "q": "Birçok site linklerini JavaScript/AJAX ile anlık üretiyor ve crawler bu linkleri kaçırıyor. Wrap-up'ta önerilen çözüm nedir?",
+      "options": [
+        "Kısa timeout koymak",
+        "robots.txt'i yok saymak",
+        "Sayfayı ayrıştırmadan önce server-side (dynamic) rendering yapmak",
+        "DFS'e geçmek"
+      ],
+      "answer": 2,
+      "explain": "Dinamik üretilen linkleri görmek için sayfa önce sunucu tarafında render edilir, sonra ayrıştırılır. Diğer seçenekler bu sorunu çözmez; robots.txt'i yok saymak ayrıca kurallara aykırıdır."
+    }
+  ],
+  "interview_tips": [
+    "Önce amacı ve ölçeği sor: arama motoru mu, madencilik mi? Aylık kaç sayfa? Sadece HTML mi? Yeni/düzenlenen sayfalar? Saklama süresi? Kopyalar nasıl ele alınacak?",
+    "İyi crawler'ın dört özelliğini (scalability, robustness, politeness, extensibility) baştan say; tasarım kararlarını bunlara bağla.",
+    "Kaba hesapları yüksek sesle yap: ~400 QPS, peak 800, 500 TB/ay, 5 yılda 30 PB; varsayımları mülakatçıyla netleştir.",
+    "High-level diyagramı bileşen bileşen anlat, sonra 11 adımlı akışı baştan sona yürüt; iki dedup kapısını (Content Seen? ve URL Seen?) ayırt et.",
+    "Seed URL seçimi açık uçludur: locality veya topic bazlı bölme öner, mükemmel cevap arama, yüksek sesle düşün.",
+    "Deep dive'da DFS vs BFS ile başla; standart BFS'in iki sorununu (impolite, öncelik yok) söyle ve URL Frontier'ı (front queues = priority, back queues = politeness) çözüm olarak sun.",
+    "Freshness ve Frontier'ın hibrit depolamasını (disk + bellek buffer) unutma.",
+    "HTML Downloader için robots.txt (ve cache'lenmesi) ile dört performans optimizasyonunu (distributed crawl, DNS cache, locality, short timeout) anlat.",
+    "Robustness: consistent hashing, crawl state kaydı, exception handling, data validation. Extensibility: PNG Downloader, Web Monitor modülleri.",
+    "Sorunlu içerik: kopyalar (hash/checksum), spider trap (max URL uzunluğu, manuel tespit), data noise (reklam, kod parçası, spam URL).",
+    "Wrap-up: server-side rendering, anti-spam, DB replication & sharding, stateless sunucularla horizontal scaling, availability/consistency/reliability, analytics.",
+    "Tuzak: crawler'ı 'sadece bir FIFO kuyruk' olarak bırakmak; nezaketsizlik ve önceliksizlik mülakatçının hemen soracağı noktalardır."
+  ],
+  "glossary": [
+    {
+      "term": "Web crawler / spider / robot",
+      "tr": "Web'de linkleri takip ederek yeni ve güncellenmiş içeriği keşfeden program."
+    },
+    {
+      "term": "Seed URLs",
+      "tr": "Taramanın başladığı tohum URL'ler."
+    },
+    {
+      "term": "URL Frontier",
+      "tr": "İndirilecek URL'leri tutan; öncelik, nezaket ve tazeliği yöneten veri yapısı."
+    },
+    {
+      "term": "HTML Downloader",
+      "tr": "Frontier'dan aldığı URL'lerdeki sayfaları HTTP ile indiren bileşen."
+    },
+    {
+      "term": "DNS Resolver",
+      "tr": "Alan adını IP adresine çeviren bileşen."
+    },
+    {
+      "term": "Content Parser",
+      "tr": "İndirilen sayfayı ayrıştırıp bozuk olup olmadığını doğrulayan ayrı bileşen."
+    },
+    {
+      "term": "Content Seen?",
+      "tr": "Aynı içeriğin daha önce saklanıp saklanmadığını hash ile kontrol eden yapı."
+    },
+    {
+      "term": "URL Seen?",
+      "tr": "Bir URL'in daha önce ziyaret edilip edilmediğini veya Frontier'da olup olmadığını izleyen yapı."
+    },
+    {
+      "term": "URL Extractor / Link Extractor",
+      "tr": "HTML'den linkleri çıkarıp göreli yolları mutlak URL'e çeviren bileşen."
+    },
+    {
+      "term": "URL Filter",
+      "tr": "İstenmeyen içerik türlerini, uzantıları, hatalı linkleri ve kara listedeki siteleri eleyen bileşen."
+    },
+    {
+      "term": "Politeness",
+      "tr": "Bir host'a kısa sürede aşırı istek göndermeme ilkesi."
+    },
+    {
+      "term": "Front queues / Back queues",
+      "tr": "Frontier'ın öncelik (front) ve nezaket (back) yöneten kuyruk katmanları."
+    },
+    {
+      "term": "Prioritizer",
+      "tr": "URL'lerin önceliğini (PageRank, trafik, güncelleme sıklığı vb.) hesaplayan bileşen."
+    },
+    {
+      "term": "Mapping table",
+      "tr": "Her host'u bir back queue'ya eşleyen tablo."
+    },
+    {
+      "term": "Freshness / Recrawl",
+      "tr": "Veri setini güncel tutmak için sayfaları periyodik olarak yeniden tarama."
+    },
+    {
+      "term": "Robots.txt (Robots Exclusion Protocol)",
+      "tr": "Sitelerin crawler'lara hangi yolların taranabileceğini bildirdiği standart dosya."
+    },
+    {
+      "term": "PageRank",
+      "tr": "Bir sayfanın önemini link yapısına göre ölçen sıralama yöntemi; öncelik ölçütlerinden biri."
+    },
+    {
+      "term": "Spider trap",
+      "tr": "Crawler'ı sonsuz döngüye sokan sayfa/dizin yapısı."
+    },
+    {
+      "term": "Data noise",
+      "tr": "Reklam, kod parçası, spam URL gibi değeri düşük içerik."
+    },
+    {
+      "term": "Checksum",
+      "tr": "İçerikten hesaplanan kısa özet değer; kopya tespiti için kullanılır."
+    },
+    {
+      "term": "Server-side (dynamic) rendering",
+      "tr": "JavaScript ile üretilen linkleri görebilmek için sayfayı ayrıştırmadan önce sunucuda render etme."
+    },
+    {
+      "term": "Short timeout",
+      "tr": "Yavaş veya yanıtsız host'larda beklemeyi sınırlayan maksimum bekleme süresi."
+    },
+    {
+      "term": "Locality",
+      "tr": "Sunucuları ve bileşenleri hedef host'lara coğrafi olarak yakın konumlandırma."
+    }
+  ]
+}

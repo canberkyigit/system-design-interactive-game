@@ -1,0 +1,129 @@
+/* fx-map: ana ekran (3B harita üstü katmanlar + seviye bandı). Yalnızca transform/opacity canlandırılır. */
+
+/* ---------- Harita başlığı ---------- */
+.map-title{z-index:2}
+.map-title::before{content:"";position:absolute;inset:-60px -90px -50px -70px;z-index:-1;pointer-events:none;
+  background:radial-gradient(closest-side,#041c20b0,#041c2066 55%,transparent)}
+.mt-kicker{display:inline-flex;align-items:center;gap:8px;margin-bottom:10px;padding:4px 12px 4px 10px;border-radius:99px;
+  background:#041c20b8;border:1px solid #ffb19940;color:var(--coral2);font-size:13px;font-weight:600;letter-spacing:.04em;text-shadow:none;
+  animation:mt-fade .6s .05s cubic-bezier(.2,.8,.3,1) both}
+.mt-prog{color:var(--gold);margin-left:-4px}
+.mt-prog:empty{display:none}
+.mt-dot{position:relative;width:8px;height:8px;border-radius:50%;background:var(--coral);flex:none}
+.mt-dot::after{content:"";position:absolute;inset:0;border-radius:50%;background:var(--coral);animation:mt-ping 2s ease-out infinite}
+@keyframes mt-ping{0%{transform:scale(1);opacity:.7}80%,100%{transform:scale(3);opacity:0}}
+.map-title h1{letter-spacing:-.01em}
+.mt-w{display:inline-block;animation:mt-word .7s cubic-bezier(.2,.8,.3,1) both;animation-delay:calc(var(--i) * 55ms + 160ms)}
+.map-title h1 .mt-w:last-child{color:var(--coral2)}
+.map-title p{animation:mt-fade .7s .65s cubic-bezier(.2,.8,.3,1) both}
+@keyframes mt-word{from{opacity:0;transform:translateY(.45em) rotate(2deg)}to{opacity:1;transform:none}}
+@keyframes mt-fade{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+
+/* "Seviye listesi" ipucu (yalnız geniş ekranda; mobilde kart alt kısmı kaplar) */
+button.mt-scroll{position:absolute;left:max(3vw,16px);bottom:18px;z-index:2;display:inline-flex;align-items:center;gap:6px;
+  background:#041c20cc;border:1.5px solid var(--line);border-radius:99px;padding:.45em 1em .45em 1.1em;font-size:14px;color:var(--muted);
+  animation:mt-fade .6s 1.1s cubic-bezier(.2,.8,.3,1) both;transition:transform .2s}
+button.mt-scroll:hover{background:#041c20e6;border-color:var(--coral);color:var(--ink);transform:translateY(-2px)}
+.mt-scroll svg{width:18px;height:18px;animation:mt-bob 1.8s ease-in-out infinite}
+@keyframes mt-bob{0%,100%{transform:translateY(-2px)}50%{transform:translateY(3px)}}
+@media(max-width:700px){button.mt-scroll{display:none}}
+
+/* ---------- Üzerine gelme etiketi: adaya demirli, yumuşak takip + solma ---------- */
+.hover-tag{left:0;top:0;z-index:4;background:none;border:0;padding:0;border-radius:0;
+  transform:translate3d(var(--x,0),var(--y,0),0);transition:transform .18s cubic-bezier(.2,.8,.3,1)}
+.hover-tag.snap,.hover-tag.snap .ht-in{transition:none}
+.ht-in{position:relative;display:grid;justify-items:center;gap:1px;padding:6px 14px 7px;border-radius:12px;background:#041c20f2;border:1px solid var(--line);
+  box-shadow:0 12px 28px #0009;transform-origin:50% 100%;opacity:0;transform:translate(-50%,calc(-100% - 12px)) scale(.86);
+  transition:opacity .16s ease,transform .26s cubic-bezier(.3,1.5,.5,1)}
+.hover-tag.on .ht-in{opacity:1;transform:translate(-50%,calc(-100% - 12px)) scale(1)}
+.ht-in::after{content:"";position:absolute;left:50%;bottom:-6px;width:10px;height:10px;margin-left:-5px;background:inherit;border:inherit;border-top:0;border-left:0;transform:rotate(45deg)}
+.ht-in small{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--coral2)}
+.ht-in b{font-size:15px;line-height:1.2}
+.ht-st{color:var(--gold);font-size:12px;letter-spacing:2px;line-height:1.2}
+.ht-st .off{color:#ffffff30}
+.ht-in.done small{color:var(--teal)}
+.ht-in.cur{border-color:#ffd16688}.ht-in.cur small{color:var(--gold)}
+.ht-in.locked small{color:var(--muted)}.ht-in.locked b{color:var(--muted)}
+
+/* ---------- Ada kartı ---------- */
+.island-card{z-index:3;overflow:hidden;isolation:isolate;background:linear-gradient(165deg,#0d3b41f5,#062a2ff5 55%);border-color:#2a6a70;
+  --ac:#58b38a}
+.island-card[data-act="2"]{--ac:#d9b26f}.island-card[data-act="3"]{--ac:#4fb0a6}.island-card[data-act="4"]{--ac:#e8d7b0}
+.island-card::before{content:"";position:absolute;left:0;right:0;top:0;height:3px;background:linear-gradient(90deg,var(--ac),#ff6b4a 60%,transparent);opacity:.9;pointer-events:none}
+.island-card.ic-enter{animation:ic-in .55s cubic-bezier(.2,.8,.3,1) both}
+@keyframes ic-in{from{opacity:0;transform:translateY(26px) scale(.97)}to{opacity:1;transform:none}}
+.ic-body{position:relative}
+.ic-old{position:absolute;left:18px;right:18px;top:18px;pointer-events:none}
+.ic-top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.ic-chip{display:inline-flex;align-items:center;gap:5px;flex:none;padding:2px 9px 2px 7px;border-radius:99px;font-size:12px;font-weight:600;
+  background:#ffffff0d;color:var(--muted);border:1px solid #ffffff14}
+.ic-chip svg{width:13px;height:13px}
+.ic-chip.done{color:var(--teal);background:#3cc6b41a;border-color:#3cc6b440}
+.ic-chip.cur{color:var(--gold);background:#ffd1661a;border-color:#ffd16655}
+.ic-chip.locked{color:#8fa3a3}
+.island-card .stars{font-size:20px;letter-spacing:3px}
+.island-card .stars span{display:inline-block}
+.island-card .stars span:not(.off){text-shadow:0 0 12px #ffd16680}
+.ic-pop span{animation:ic-star .6s cubic-bezier(.3,1.7,.5,1) both;animation-delay:calc(var(--i) * 110ms + 220ms)}
+.ic-pop span.off{animation-name:mt-fade;animation-duration:.4s}
+@keyframes ic-star{from{opacity:0;transform:scale(.2) rotate(-60deg)}to{opacity:1;transform:none}}
+.island-card .lockmsg{display:flex;gap:8px;align-items:flex-start;margin:.4em 0 0}
+.island-card .lockmsg svg{width:16px;height:16px;flex:none;margin-top:3px;color:#8fa3a3}
+.ic-go{position:relative;display:inline-flex}
+.ic-go.pulse::before,.ic-go.pulse::after{content:"";position:absolute;inset:0;border-radius:12px;border:2px solid var(--coral);pointer-events:none;animation:ic-ring 2.4s ease-out infinite}
+.ic-go.pulse::after{animation-delay:1.2s}
+@keyframes ic-ring{0%{transform:scale(1);opacity:.75}70%,100%{transform:scale(1.18,1.4);opacity:0}}
+.island-card .btns button.ghost{min-width:48px;font-size:20px;line-height:1;transition:transform .15s}
+.island-card .btns button.ghost:hover{border-color:var(--coral2);transform:translateY(-1px)}
+
+/* ---------- Seviye bandı ---------- */
+.levels-band h2{display:flex;align-items:center;gap:14px}
+.levels-band h2::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,var(--line),transparent)}
+.act{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:16px;align-items:center;--ac:#58b38a}
+.act > h3{margin:0 0 12px;display:flex;align-items:center;gap:9px}
+.act > h3::before{content:"";width:10px;height:10px;border-radius:3px;background:var(--ac);transform:rotate(45deg);flex:none}
+.act > .grid{grid-column:1/-1}
+.act-prog{display:flex;align-items:center;gap:10px;margin:0 0 12px;max-width:240px;width:100%;justify-self:end}
+.act-prog i{position:relative;flex:1;height:6px;border-radius:9px;background:#ffffff12;overflow:hidden}
+.act-prog b{position:absolute;inset:0;border-radius:inherit;background:linear-gradient(90deg,var(--ac),var(--gold));transform-origin:0 50%;transform:scaleX(0);transition:transform 1.1s cubic-bezier(.2,.8,.3,1) .3s}
+.act.fx-shown .act-prog b,html.reduce .act-prog b{transform:scaleX(var(--p))}
+.act-prog span{font:600 13px/1 var(--mono);color:var(--muted);font-variant-numeric:tabular-nums}
+
+.lvl{background:linear-gradient(180deg,#ffffff07,transparent 45%),var(--panel)}
+.lvl .n{padding-right:30px}
+.lvl .stars span:not(.off){text-shadow:0 0 10px #ffd16670}
+.lvl.fx-done{border-color:#3cc6b44d}
+.lvl.fx-done:hover{border-color:var(--teal)}
+.lvl.locked{cursor:not-allowed}
+.lvl.locked:hover{border-color:var(--line)}
+.lvl-badge{position:absolute;top:12px;right:12px;width:22px;height:22px;pointer-events:none;color:var(--muted)}
+.lvl-badge svg{width:100%;height:100%;display:block}
+.lvl-badge.done{color:var(--teal)}
+.lvl-next{position:absolute;top:10px;right:10px;display:inline-flex;align-items:center;padding:2px 9px;border-radius:99px;font-size:12px;font-weight:700;
+  background:var(--gold);color:#3a2a06;pointer-events:none;animation:lvl-nudge 2.2s ease-in-out infinite}
+@keyframes lvl-nudge{0%,100%{transform:translateY(0)}50%{transform:translateY(-3px)}}
+.lvl.current .n{padding-right:80px}
+
+/* Atölye kartı: bağlantılarda akan veri, nabız atan düğümler */
+.atl-cta svg path{stroke-dasharray:6 6;animation:atl-flow 1.4s linear infinite}
+@keyframes atl-flow{to{stroke-dashoffset:-24}}
+.atl-cta svg circle{transform-box:fill-box;transform-origin:center;animation:atl-dot 2.4s ease-in-out infinite}
+.atl-cta svg circle:nth-of-type(2){animation-delay:.4s}
+.atl-cta svg circle:nth-of-type(3){animation:atl-warn 1.2s ease-in-out infinite}
+@keyframes atl-dot{0%,100%{transform:scale(1)}50%{transform:scale(1.35)}}
+@keyframes atl-warn{0%,100%{opacity:1}50%{opacity:.3}}
+.atl-cta .go{display:inline-block;transition:transform .25s cubic-bezier(.2,.8,.3,1)}
+.atl-cta:hover .go{transform:translateX(5px)}
+
+/* ---------- Animasyonları azalt: son durumlar görünür, hareket yok ---------- */
+html.reduce .mapwrap,html.reduce .mapwrap *,html.reduce .levels-band *{animation:none!important;transition:none!important}
+html.reduce .ht-in{transition:none!important}
+#acts .act + .act{margin-top:26px}
+/* WebGL yoksa */
+.map-fallback{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:10px;padding:24px;text-align:center;color:var(--muted)}
+.map-fallback svg{width:120px;height:auto}
+.map-fallback p{max-width:34ch;margin:0}
+/* Kilitli kartlar giriş animasyonundan sonra da soluk kalsın (.fx-in "both" dolgusu opaklığı 1'de tutuyordu) */
+.lvl.locked.fx-in{animation-name:fxm-up-dim}
+@keyframes fxm-up-dim{from{opacity:0;transform:translateY(16px) scale(.98)}to{opacity:.5;transform:none}}
+html.reduce .lvl.locked.fx-in{opacity:.5!important}

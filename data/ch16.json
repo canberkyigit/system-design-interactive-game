@@ -1,0 +1,739 @@
+{
+  "id": 16,
+  "title_en": "The Learning Continues",
+  "title_tr": "Final: Öğrenme Hiç Bitmez",
+  "tagline": "Bu level'ın sonunda gerçek dünya mimarilerini ve mühendislik bloglarını okuyarak kendi kendine öğrenmeye devam etmek için kişisel bir okuma planı kurabileceksin.",
+  "story": "Tebrikler mimar: Bulutkent'in tüm sistemlerini sıfırdan milyonlara taşıdın ve 'Baş Mimar' rozetinin hemen kapısındasın. Ama son kapının arkasında bir canavar değil, sonsuz raflı bir Mimari Arşiv var. Görevin: arşivdeki gerçek dünya vaka çalışmalarını doğru problemlere bağlamak, yaklaşan mülakatın için bir okuma planı kurmak ve yolculuğun burada bitmediğini kanıtlamak.",
+  "builds_on": [
+    "ch01–ch15: Tüm önceki level'lar — arşivdeki her vaka çalışması, daha önce öğrenilen bir kavramın (cache, sharding, key-value store, unique ID, news feed, chat, video, bulut depolama) gerçek dünyadaki karşılığıdır.",
+    "ch03: Mülakat çerçevesi — 'şirketin teknoloji yığını nedir, hangi mevcut servisleri kullanabiliriz' sorusuna hazırlıklı gitmenin yolu o şirketin mühendislik blogunu okumaktır.",
+    "ch06: Key-value store — Dynamo makalesi o level'ın temel kaynaklarından biri.",
+    "ch07: Unique ID generator — Snowflake duyurusu o level'daki yaklaşımın kaynağı."
+  ],
+  "concepts": [
+    {
+      "id": "learn-from-real-systems",
+      "name": "Learning from real-world architectures — Gerçek sistemlerden öğrenmek",
+      "explain": "Sistem tasarımında ustalık bir gecede gelmez; yıllar içinde biriken deneyimin ürünüdür. Bu süreci kısaltmanın etkili bir yolu, büyük şirketlerin gerçekte nasıl inşa edildiğini anlatan mimari yazılarını okumaktır. Bölüm bunun için bir kaynak listesi verir ve okurken iki katmanı birden izlemeni ister: farklı sistemlerde tekrar tekrar karşına çıkan ortak fikirler ve o fikirleri hayata geçiren somut teknolojiler. Bir teknolojiyle karşılaştığında 'bu neyi çözmek için var?' diye araştırmak hem bilgi dağarcığını genişletir hem de kendi tasarım refleksini keskinleştirir; yani 'ne kullanmışlar?' kadar 'neden?' sorusu da önemlidir.",
+      "key_points": [
+        "Tasarım becerisi birikimle gelir; gerçek mimariler bir kestirme",
+        "Hem ortak prensiplere hem alttaki teknolojilere dikkat et",
+        "Her teknoloji için: hangi problemi çözüyor?",
+        "Sonuç: daha güçlü bilgi temeli + daha olgun tasarım süreci"
+      ],
+      "analogy": "Usta bir aşçının mutfağına çırak olarak girmek gibi: sadece tarifi değil, hangi malzemeyi neden seçtiğini görürsün; sonra kendi menünü yaratırsın.",
+      "visual": "Bir kütüphane rafı: her kitap bir vaka çalışması. Oyuncu bir kitabı çektiğinde kapaktan iki ışık çıkar: biri 'Prensip' (ör. cache, denormalizasyon), diğeri 'Teknoloji' (ör. Memcache, Erlang). İkisi birleşince bir 'anlayış kristali' oluşur."
+    },
+    {
+      "id": "shared-principles",
+      "name": "Shared principles vs. underlying technologies — Ortak prensipler ve alttaki teknolojiler",
+      "explain": "Farklı şirketlerin mimarileri ilk bakışta çok farklı görünse de, okudukça aynı fikirlerin tekrar tekrar karşına çıktığını görürsün: cache katmanları, veriyi bölmek ve çoğaltmak, yüksek kullanılabilir key-value store'lar, benzersiz ID üretimi, akış (timeline) oluşturma gibi. Teknolojiler (belirli bir veritabanı, dil veya araç) zamanla değişir; prensipler ise kalıcıdır. Bu yüzden bölüm, okurken ikisine birden dikkat etmeyi öğütler: prensip sana 'ne zaman, neden' sorusunu, teknoloji ise 'nasıl' sorusunu cevaplar. Bu kitabın önceki level'larında öğrendiğin her kavram, listedeki bir ya da birkaç vaka çalışmasında canlı olarak yaşar.",
+      "key_points": [
+        "Prensip = kalıcı fikir (ör. cache, replikasyon, denormalizasyon)",
+        "Teknoloji = o fikrin belirli bir uygulaması (ör. Memcache, Dynamo, Bigtable)",
+        "Prensip 'neden'i, teknoloji 'nasıl'ı öğretir",
+        "Okurken önceki level'lardaki kavramlarla bağ kur"
+      ],
+      "analogy": "Köprü mühendisliği gibi: çelik, beton, ahşap gibi malzemeler (teknolojiler) değişir ama kuvvet dağılımı ve yük taşıma ilkeleri (prensipler) aynı kalır.",
+      "visual": "İki katmanlı bir harita: alt katmanda prensip adaları (Cache, Sharding, Replication, Unique ID, Feed, Chat, Storage), üst katmanda teknoloji şehirleri. Oyuncu bir şehre tıkladığında alttaki prensip adasıyla arasında ışıklı bir köprü belirir."
+    },
+    {
+      "id": "real-world-reading-list",
+      "name": "Real-world systems reading list — Gerçek dünya sistemleri okuma listesi",
+      "explain": "Bölüm, farklı şirketlerin mimarilerinin arkasındaki genel tasarım fikirlerini anlamaya yardım eden 30'u aşkın kaynak listeler. Facebook tarafında zaman tüneli ve denormalizasyon, sohbet (Erlang), Haystack fotoğraf depolama, Multifeed, Memcache ölçekleme ve sosyal grafik için TAO; Amazon tarafında genel mimari ve yüksek kullanılabilir key-value store Dynamo; Netflix tarafında tüm yığına bakış, A/B test platformu ve öneri sistemleri; Google tarafında genel mimari, Google File System, Google Docs için Differential Synchronization ve Bigtable; ayrıca YouTube, Instagram, Twitter (150M aktif kullanıcı mimarisi, performans iyileştirmesi, benzersiz ID servisi Snowflake, Timelines at Scale), Uber'in gerçek zamanlı pazar platformu, Pinterest, LinkedIn, Flickr, Dropbox ve WhatsApp mimarileri yer alır. Bu listeyi rastgele değil, ilgilendiğin probleme göre okumak en verimli yoldur.",
+      "key_points": [
+        "Facebook: Timeline/denormalization, Chat/Erlang, Haystack, Multifeed, Memcache, TAO",
+        "Amazon: Architecture, Dynamo",
+        "Netflix: 360° stack, experimentation (A/B), recommendations",
+        "Google: Architecture, GFS, Differential Synchronization, Bigtable; YouTube",
+        "Twitter: 150M aktif kullanıcı mimarisi, 10000% hızlanma, Snowflake, Timelines at Scale",
+        "Diğer: Instagram, Uber, Pinterest, LinkedIn, Flickr, Dropbox, WhatsApp"
+      ],
+      "analogy": "Bir müzenin koleksiyon kataloğu gibi: her eser başka bir ustanın elinden çıkmış, ama hepsi aynı sanat akımlarının izini taşıyor.",
+      "visual": "3D bir arşiv salonu: şirket isimli raf sütunları, her rafta kaynak kitapları. Kitabın sırtında konusu (ör. 'Photo storage', 'Unique ID'). Bir kitabı açınca ilgili oyun level'ının küçük bir ikonu parlıyor."
+    },
+    {
+      "id": "tech-to-problem",
+      "name": "Technology → problem mapping — Teknoloji hangi problemi çözüyor?",
+      "explain": "Bölümün önerdiği en güçlü alışkanlık, her teknoloji için 'bu hangi problemi çözmek için var?' sorusunu sormaktır. Örneğin Memcache yoğun okuma yükünü cache ile karşılamakla, Dynamo her koşulda yazılabilir kalan yüksek kullanılabilir bir key-value store olmakla, Bigtable yapılandırılmış verinin dağıtık depolanmasıyla, Google File System dağıtık dosya depolamayla, Haystack çok sayıda fotoğrafın verimli saklanmasıyla, TAO sosyal grafiğin dağıtık saklanmasıyla, Snowflake ölçekte benzersiz ID üretmekle, Differential Synchronization ortak belgelerin eşitlenmesiyle, Netflix'in deney platformu A/B testleriyle ilgilidir. Bu eşleşmeleri kurduğunda, mülakatta bir problemle karşılaştığında hangi araç ailesinin işe yarayacağını hızla hatırlarsın.",
+      "key_points": [
+        "Memcache → cache katmanı",
+        "Dynamo → highly available key-value store",
+        "Bigtable → structured data için dağıtık depolama",
+        "GFS → dağıtık dosya sistemi",
+        "Haystack → fotoğraf depolama",
+        "TAO → sosyal grafik veri deposu",
+        "Snowflake → yüksek ölçekte unique ID",
+        "Differential Synchronization → belge senkronizasyonu (Google Docs)"
+      ],
+      "analogy": "Alet çantasındaki her aletin neden icat edildiğini bilmek gibi: tornavidayı bilen biri vidayla karşılaşınca çekiç aramaz.",
+      "visual": "Eşleştirme tahtası: solda teknoloji rozetleri, sağda problem kartları. Doğru eşleşmede ikisi birleşip bir anahtar-kilit animasyonuyla 'tık' sesi çıkarır."
+    },
+    {
+      "id": "engineering-blogs",
+      "name": "Company engineering blogs — Şirket mühendislik blogları",
+      "explain": "Mülakata gireceğin şirketi tanımanın en kolay yolu onun teknik blogunu karıştırmaktır: hangi araçları seçtiklerini, hangi sistemleri kendileri yazdıklarını ve neden öyle yaptıklarını orada görürsün. Bu yazılar mülakat dışında da işe yarar; belirli alanlarda başka yerde bulamayacağın pratik deneyimler içerir ve düzenli takip etmek mühendislik bakışını zamanla olgunlaştırır. Bölüm, köklü şirketlerden ve startup'lardan 37 blogluk bir liste verir: Airbnb, Amazon, Asana, Atlassian, Bittorrent, Cloudera, Docker, Dropbox, eBay, Facebook, GitHub, Google, Groupon, Highscalability, Instacart, Instagram, LinkedIn, Mixpanel, Netflix, Nextdoor, PayPal, Pinterest, Quora, Reddit, Salesforce, Shopify, Slack, Soundcloud, Spotify, Stripe, System design primer, Twitter, Thumbtack, Uber, Yahoo, Yelp ve Zoom. Bu hazırlık, Level 3'teki 'şirketin teknoloji yığını ve mevcut servisleri' sorusuna da elin dolu gitmeni sağlar.",
+      "key_points": [
+        "Mülakat öncesi: hedef şirketin blogunu oku",
+        "O şirketin kullandığı teknolojilere ve sistemlere aşina ol",
+        "Bloglar belirli alanlarda değerli içgörü sunar",
+        "Düzenli okumak seni daha iyi mühendis yapar",
+        "Listede büyük şirketler ve startup'lar birlikte"
+      ],
+      "analogy": "Bir ülkeye taşınmadan önce o ülkenin gazetelerini okumak gibi: oraya vardığında gündemi, dili ve alışkanlıkları zaten tanırsın.",
+      "visual": "Bir 'blog radarı': hedef şirket kartı (kurgusal) seçildiğinde radar dönüp ilgili teknolojileri sinyal olarak gösterir; oyuncu okuma planına ekledikçe 'Hazırlık' çubuğu dolar."
+    },
+    {
+      "id": "practice-journey",
+      "name": "Practice makes perfect — Yolculuk ve pratik",
+      "explain": "Kitabın son sözü bir kutlamadır: buraya kadar gelmek, sistem tasarlamak için gereken bilgi ve beceriyi toplamak demektir ve bu sabrı herkes göstermez. Yine de hedeflenen işe ulaşmak kısa bir koşu değil; zaman ve emek isteyen uzun bir yürüyüştür. Ana mesaj basit: tekrar ve pratik ustalaştırır. Kitap bitse de öğrenme bitmez; gerçek sistemleri okumayı, tasarım alıştırmaları yapmayı ve geri bildirim almayı sürdürmek gerekir.",
+      "key_points": [
+        "Bu noktaya gelmek disiplin ister — kendini takdir et",
+        "Hedef işe ulaşmak uzun bir yolculuk",
+        "Practice makes perfect: düzenli pratik",
+        "Öğrenme kitapla bitmez"
+      ],
+      "analogy": "Maraton koşucusunun bitiş çizgisini geçtikten sonra bir sonraki yarış için antrenman takvimini açması gibi.",
+      "visual": "Tüm önceki level'ların rozetleri bir takımyıldız gibi gökyüzünde parlar; ortada 'Baş Mimar' yıldızı yanar ve altında 'Bir sonraki görev: Pratik' yazan, her gün bir kutusu dolan bir alışkanlık takvimi belirir."
+    }
+  ],
+  "flows": [
+    {
+      "name": "Bir vaka çalışmasını okuma akışı",
+      "steps": [
+        "Okuma listesinden ilgilendiğin problemle ilgili bir kaynak seç (ör. unique ID için Snowflake)",
+        "Sistemin çözdüğü problemi tek cümleyle yaz",
+        "Kullanılan ortak prensipleri işaretle (cache, sharding, replikasyon, kuyruk…)",
+        "Alttaki teknolojileri listele ve her biri için 'hangi problemi çözüyor?' sorusunu cevapla",
+        "Bu oyunda ilgili level'a geri dönüp kavramla bağlantı kur",
+        "Öğrendiğini bir tasarım alıştırmasında uygula (pratik)"
+      ]
+    },
+    {
+      "name": "Mülakat öncesi şirket hazırlığı akışı",
+      "steps": [
+        "Hedef şirketin mühendislik blogunu bul",
+        "Şirketin benimsediği teknolojileri ve sistemleri not et",
+        "Bu teknolojilerin hangi problemleri çözdüğünü araştır",
+        "Mülakatın Adım 1'inde 'teknoloji yığını ve mevcut servisler' sorusunda bu bilgiyi kullan",
+        "Okumayı mülakattan sonra da düzenli alışkanlığa dönüştür"
+      ]
+    }
+  ],
+  "numbers": [
+    {
+      "label": "Gerçek dünya sistemleri kaynakları",
+      "value": "33 kaynak",
+      "note": "Facebook, Amazon, Netflix, Google, YouTube, Instagram, Twitter, Uber, Pinterest, LinkedIn, Flickr, Dropbox, WhatsApp"
+    },
+    {
+      "label": "Mühendislik blogları",
+      "value": "37 blog",
+      "note": "Büyük şirketler ve startup'lar karışık"
+    },
+    {
+      "label": "Instagram makalesindeki ölçek",
+      "value": "14 milyon kullanıcı",
+      "note": "Kaynak başlığında geçen ölçek bilgisi"
+    },
+    {
+      "label": "Twitter mimari makalesi",
+      "value": "150M aktif kullanıcı",
+      "note": "Kaynak başlığında geçen ölçek bilgisi"
+    },
+    {
+      "label": "Scaling Twitter",
+      "value": "%10000 daha hızlı",
+      "note": "Performans iyileştirmesi vaka çalışması başlığı"
+    },
+    {
+      "label": "WhatsApp satın alma",
+      "value": "19 milyar $",
+      "note": "Kaynak başlığında geçen değer"
+    }
+  ],
+  "tradeoffs": [
+    {
+      "topic": "Neyi okumalı: prensip mi, teknoloji mi?",
+      "options": [
+        {
+          "name": "Sadece teknolojilere odaklanmak",
+          "pros": [
+            "Somut araç bilgisi",
+            "Hedef şirketin yığınına hızlı aşinalık"
+          ],
+          "cons": [
+            "Araçlar eskiyince bilgi eskir",
+            "'Neden' sorusu cevapsız kalır"
+          ]
+        },
+        {
+          "name": "Sadece prensiplere odaklanmak",
+          "pros": [
+            "Kalıcı, aktarılabilir bilgi"
+          ],
+          "cons": [
+            "Mülakatta somut örnek vermekte zorlanırsın"
+          ]
+        },
+        {
+          "name": "İkisi birlikte (bölümün önerisi)",
+          "pros": [
+            "Hem 'neden' hem 'nasıl'",
+            "Bilgi temeli güçlenir, tasarım süreci olgunlaşır"
+          ],
+          "cons": [
+            "Daha fazla zaman ve araştırma ister"
+          ]
+        }
+      ],
+      "verdict": "Bölümün önerisi: ortak prensiplere ve alttaki teknolojilere birlikte dikkat et; her teknolojinin hangi problemi çözdüğünü araştır."
+    },
+    {
+      "topic": "Okuma stratejisi",
+      "options": [
+        {
+          "name": "Hedef şirketin blogu (mülakat öncesi)",
+          "pros": [
+            "Şirketin teknolojilerine aşinalık",
+            "Adım 1 sorularında avantaj"
+          ],
+          "cons": [
+            "Dar kapsam"
+          ]
+        },
+        {
+          "name": "Geniş ve düzenli blog/vaka okuma",
+          "pros": [
+            "Farklı alanlarda içgörü",
+            "Uzun vadede daha iyi mühendis"
+          ],
+          "cons": [
+            "Süreklilik ve disiplin ister"
+          ]
+        }
+      ],
+      "verdict": "Kısa vadede hedef şirkete odaklan, uzun vadede düzenli okumayı alışkanlık hâline getir."
+    }
+  ],
+  "simulation": {
+    "title": "Mimari Arşiv: Bilgi Takımyıldızı",
+    "goal": "Arşivden çekilen 15 vaka çalışması kartından en az 12'sini doğru problem/teknoloji alanına ve en az bir ilgili önceki level'a bağla; ardından kurgusal hedef şirket için 5 kaynaklık bir okuma planı kur. 'Işık enerjisi' (başlangıç 100) bitmeden tamamlarsan 'Baş Mimar' sertifikası açılır.",
+    "mechanic": "Ekranın üstünde gece gökyüzü: önceki 15 level birer gezegen/yıldız olarak dizilidir (Level 1 Sıfırdan Milyonlara … Level 15 Bulut Depolama). Altta bir kart destesi: her kart bir vaka çalışması başlığı ve şirket adı taşır (reading_list'ten rastgele 15 tane). Tur 1 — Problem Eşleştirme: oyuncu kartı problem kategorilerinden birine sürükler (Cache, Key-value store, Dağıtık dosya/obje depolama, Unique ID, News feed/Timeline, Chat/Mesajlaşma, Video, Senkronizasyon/Bulut depolama, Sosyal graf, A/B test/Öneri, Genel ölçekleme). Doğruysa kart yıldıza dönüşüp ilgili kategoriye yerleşir (+10 puan), yanlışsa kart titreyerek geri döner ve ışık enerjisinden 8 düşer. Tur 2 — Takımyıldız: yerleşen her kart-yıldızdan bir önceki level gezegenine ışık çizgisi çekilir (sürükle-bırak); related_levels içinde olan bağlantılar parlar (+5), yanlış bağlantı -5 enerji. 'Genel ölçekleme' kartları için Level 1 her zaman doğru kabul edilir; related_levels boş olan (A/B test, öneri, Uber) kartlar için 'Bu oyunda karşılığı yok — yeni keşif alanı' seçeneği doğru cevaptır (+5, bölümün 'öğrenme devam ediyor' mesajını pekiştirir). Tur 3 — Okuma Planı: kurgusal hedef şirket kartı gelir (ör. 'Akıntı Video: video platformu', 'Pusula Mesaj: mesajlaşma uygulaması', 'Kasa Drive: bulut depolama'). Oyuncu 5 kaynak seçer; planın skoru, seçilen kaynakların şirketin alanıyla eşleşme oranı + 'şirketin kendi mühendislik blogunu oku' kartını eklemiş olmasıdır (zorunlu madde; bölüm mülakat öncesi hedef şirketin blogunu okumayı önerir). Son: tüm takımyıldız yanar, sertifika ekranı ve 'Practice makes perfect' alışkanlık takvimi.",
+    "params": "deckSize=15; winCorrectCards=12; startEnergy=100; wrongCategoryPenalty=8; wrongLinkPenalty=5; correctCategoryPoints=10; correctLinkPoints=5; readingPlanSize=5; requiredPlanItem='hedef şirketin mühendislik blogu'",
+    "logic": "categories = {\n 'Cache': ['Scaling Memcache at Facebook'],\n 'Key-value store': ['Dynamo: Amazon\\'s Highly Available Key-value Store'],\n 'Dağıtık depolama (structured/dosya)': ['Bigtable: A Distributed Storage System for Structured Data', 'The Google File System'],\n 'Fotoğraf/medya depolama': ['Finding a needle in Haystack: Facebook\\'s photo storage'],\n 'Sosyal graf': ['TAO: Facebook\\'s Distributed Data Store for the Social Graph'],\n 'Unique ID': ['Announcing Snowflake'],\n 'News feed / Timeline': ['Facebook Timeline: Brought To You By The Power Of Denormalization', 'Building Timeline: Scaling up to hold your life story', 'Serving Facebook Multifeed', 'Timelines at Scale', 'The Architecture Twitter Uses To Deal With 150M Active Users'],\n 'Chat / Mesajlaşma': ['Erlang at Facebook (Facebook chat)', 'Facebook Chat', 'The WhatsApp Architecture Facebook Bought For $19 Billion'],\n 'Video': ['YouTube Architecture', 'Seattle Conference on Scalability: YouTube Scalability', 'A 360 Degree View Of The Entire Netflix Stack'],\n 'Senkronizasyon / Bulut depolama': ['Differential Synchronization (Google Docs)', 'How We\\'ve Scaled Dropbox'],\n 'A/B test / Öneri / Gerçek zamanlı pazar': ['It\\'s All A/Bout Testing', 'Netflix Recommendations Part 1', 'Netflix Recommendations Part 2', 'How Uber Scales Their Real-Time Market Platform'],\n 'Genel ölçekleme': ['Scale at Facebook', 'Amazon Architecture', 'Google Architecture', 'Instagram Architecture', 'Scaling Twitter: Making Twitter 10000 Percent Faster', 'Scaling Pinterest', 'Pinterest Architecture Update', 'A Brief History of Scaling LinkedIn', 'Flickr Architecture']\n}\nNot: 'A 360 Degree View Of The Entire Netflix Stack' için 'Genel ölçekleme' de doğru kabul edilir; Twitter 150M kartı için 'Genel ölçekleme' de kabul edilir (başlık genel mimariden söz eder).\nonDropCard(card, cat): if card in categories[cat] or (cat,card) in acceptedAlternates: score+=10; correct++ else energy-=8.\nonLink(card, level): if level in card.related_levels or (card.category=='Genel ölçekleme' and level==1): score+=5 else if card.related_levels==[] and level=='YENİ_KEŞİF': score+=5 else energy-=5.\nreadingPlan(company): planScore = 20*count(selected where selected.category matches company.domain) + (includesOwnBlog ? 20 : 0); requires includesOwnBlog.\nWIN iff correct>=12 AND energy>0 AND includesOwnBlog AND planScore>=60.",
+    "teaches": [
+      "learn-from-real-systems",
+      "shared-principles",
+      "real-world-reading-list",
+      "tech-to-problem",
+      "engineering-blogs",
+      "practice-journey"
+    ],
+    "three_d": "Three.js takımyıldız sahnesi: koyu bir gökyüzü küresi içinde önceki 15 level, isimli ve renkli küreler (gezegenler) olarak bir halka üzerinde döner. Doğru eşleşen her vaka kartı küçük parlayan bir yıldıza dönüşüp ilgili kategoriye uçar; oyuncu yıldızı bir gezegene bağladığında aralarında bloom efektli bir ışık hattı çizilir. Bütün bağlantılar tamamlandığında kamera geri çekilir ve takımyıldızlar soyut bir 'bilgi ağı' oluşturur; merkezde 'Baş Mimar' yıldızı parlar."
+  },
+  "mini_interactions": [
+    {
+      "concept": "tech-to-problem",
+      "type": "match-pairs",
+      "spec": "Teknoloji ↔ problem eşleştir (6 çift). Doğru eşleşmeler: Memcache ↔ okuma yükünü cache ile karşılamak; Dynamo ↔ yüksek kullanılabilir key-value store; Bigtable ↔ yapılandırılmış veri için dağıtık depolama; Haystack ↔ fotoğraf depolama; TAO ↔ sosyal grafik veri deposu; Snowflake ↔ yüksek ölçekte benzersiz ID üretmek. Bonus çift: Differential Synchronization ↔ ortak düzenlenen belgelerin eşitlenmesi (Google Docs)."
+    },
+    {
+      "concept": "real-world-reading-list",
+      "type": "sort-into-buckets",
+      "spec": "Kovalar şirket adları: Facebook, Amazon, Netflix, Google, Twitter. Kartlar ve doğru kovalar: 'Haystack: fotoğraf depolama' → Facebook; 'TAO: sosyal grafik deposu' → Facebook; 'Multifeed' → Facebook; 'Dynamo' → Amazon; 'Experimentation (A/B) platformu' → Netflix; 'Recommendations: Beyond the 5 stars' → Netflix; 'Google File System' → Google; 'Differential Synchronization' → Google; 'Bigtable' → Google; 'Snowflake' → Twitter; 'Timelines at Scale' → Twitter."
+    },
+    {
+      "concept": "shared-principles",
+      "type": "match-pairs",
+      "spec": "Vaka çalışması ↔ bu oyundaki level (pedagojik bağlantı). Doğru: 'Announcing Snowflake' ↔ Level 7 (Unique ID); 'Dynamo' ↔ Level 6 (Key-value store); 'Timelines at Scale' ↔ Level 11 (News feed); 'Facebook Chat' ↔ Level 12 (Chat); 'YouTube Architecture' ↔ Level 14 (YouTube); 'How We've Scaled Dropbox' ↔ Level 15 (Google Drive / bulut depolama); 'Scaling Memcache at Facebook' ↔ Level 1 (cache)."
+    },
+    {
+      "concept": "engineering-blogs",
+      "type": "toggle",
+      "spec": "Senaryo: 'Gelecek hafta kurgusal Akıntı Video şirketinde mülakatın var.' 6 hazırlık eylemini 'Bölümün önerisi' / 'Önerilmiyor' olarak işaretle. Önerilen: 'Şirketin mühendislik blogunu okumak', 'Şirketin benimsediği teknolojileri ve sistemleri tanımak', 'Okuduğun teknolojinin hangi problemi çözdüğünü araştırmak', 'Hem ortak prensiplere hem alttaki teknolojilere dikkat etmek'. Önerilmeyen: 'Sadece teknoloji isimlerini ezberleyip neden kullanıldığını önemsememek', 'Kitap bitti, artık okumaya gerek yok diye düşünmek'."
+    },
+    {
+      "concept": "practice-journey",
+      "type": "habit-tracker",
+      "spec": "7 günlük 'pratik zinciri': her gün için bir mini görev kartı (1: bir vaka çalışması oku ve çözdüğü problemi tek cümleyle yaz; 2: bir mühendislik blog yazısı oku; 3: Level 3'teki 4 adımla bir problemi 45 dakikada çöz; 4: bir peçete hesabı yap; 5: okuduğun bir teknolojiyi bir level kavramına bağla; 6: bir arkadaşınla tasarım tartış; 7: kendi tasarımının darboğazlarını yaz). Tamamlanan günler localStorage'da tutulur; 7/7'de 'Practice makes perfect' rozeti."
+    }
+  ],
+  "quiz": [
+    {
+      "q": "Bölüme göre iyi sistem tasarlama becerisi kazanmanın kestirmelerinden biri nedir?",
+      "options": [
+        "Sadece algoritma sorusu çözmek",
+        "Gerçek dünya sistem mimarilerini incelemek",
+        "Tek bir programlama dilinde uzmanlaşmak",
+        "Mülakatlarda hızlı cevap vermeyi çalışmak"
+      ],
+      "answer": 1,
+      "explain": "Bölüm, tasarım becerisinin yıllar içinde biriktiğini ve gerçek mimarilere dalmanın bir kestirme olduğunu söyler."
+    },
+    {
+      "q": "Vaka çalışmalarını okurken bölüm hangi iki şeye BİRLİKTE dikkat etmeni önerir?",
+      "options": [
+        "Şirketin hisse değeri ve çalışan sayısı",
+        "Ortak prensipler ve alttaki teknolojiler",
+        "Kodun satır sayısı ve dil seçimi",
+        "Sadece en yeni teknolojiler"
+      ],
+      "answer": 1,
+      "explain": "Öneri hem paylaşılan prensiplere hem de altta yatan teknolojilere dikkat etmektir; teknolojilerin çözdüğü problemleri araştırmak bilgi temelini güçlendirir."
+    },
+    {
+      "q": "Okuma listesinde Amazon'un 'yüksek kullanılabilir key-value store' makalesinin adı nedir?",
+      "options": [
+        "Bigtable",
+        "TAO",
+        "Haystack",
+        "Dynamo"
+      ],
+      "answer": 3,
+      "explain": "Dynamo, Amazon'un yüksek kullanılabilir key-value store'udur. Bigtable Google'ın yapılandırılmış veri deposu, TAO Facebook'un sosyal graf deposu, Haystack Facebook'un fotoğraf deposudur."
+    },
+    {
+      "q": "Listede 'yüksek ölçekte benzersiz ID numaraları üreten bir ağ servisi' olarak tanıtılan teknoloji hangisidir?",
+      "options": [
+        "Snowflake",
+        "Memcache",
+        "Multifeed",
+        "Erlang"
+      ],
+      "answer": 0,
+      "explain": "Snowflake, Twitter'ın benzersiz ID üretim servisidir ve Level 7'deki unique ID tasarımıyla doğrudan ilişkilidir. Memcache bir cache sistemidir."
+    },
+    {
+      "q": "Kurgusal 'Pusula Mesaj' şirketinde mülakata gireceksin. Bölüme göre hazırlıkta özellikle ne yapmalısın?",
+      "options": [
+        "Şirketin mühendislik blogunu okuyup kullandıkları teknoloji ve sistemlere aşina olmak",
+        "Sadece kitabın ilk bölümünü tekrar etmek",
+        "Şirketin logosunu ve sloganını ezberlemek",
+        "Hiç hazırlık yapmayıp doğaçlama yapmak"
+      ],
+      "answer": 0,
+      "explain": "Bölüm, mülakata gireceğin şirketin mühendislik bloglarını okumanın ve orada benimsenen teknolojilere aşina olmanın çok iyi bir fikir olduğunu söyler."
+    },
+    {
+      "q": "Listede Facebook'un sosyal grafiği için dağıtık veri deposu hangisidir?",
+      "options": [
+        "Haystack",
+        "Dynamo",
+        "TAO",
+        "Bigtable"
+      ],
+      "answer": 2,
+      "explain": "TAO, Facebook'un sosyal graf için dağıtık veri deposudur. Haystack aynı şirketin fotoğraf deposudur; tuzak seçenek odur."
+    },
+    {
+      "q": "Google Docs ile ilişkilendirilen ve ortak düzenlenen belgelerin eşitlenmesini konu alan kaynak hangisidir?",
+      "options": [
+        "The Google File System",
+        "Differential Synchronization",
+        "Bigtable",
+        "Timelines at Scale"
+      ],
+      "answer": 1,
+      "explain": "Listede Differential Synchronization, Google Docs ile birlikte anılır ve belge senkronizasyonunu konu alır. Google File System dağıtık dosya sistemidir."
+    },
+    {
+      "q": "Bölüme göre mühendislik bloglarını DÜZENLİ okumanın faydası nedir?",
+      "options": [
+        "Mülakatta ezber cevap vermeyi sağlar",
+        "Sistem tasarımı mülakatını gereksiz kılar",
+        "Sadece büyük şirketlerde işe yarar",
+        "Belirli alanlarda değerli içgörüler kazandırır ve daha iyi mühendis olmamıza yardım eder"
+      ],
+      "answer": 3,
+      "explain": "Bölüm, blogların belirli alanlarda paha biçilmez içgörüler sunduğunu ve düzenli okumanın daha iyi mühendis olmamıza yardım ettiğini söyler; listede startup'lar da vardır."
+    },
+    {
+      "q": "Netflix ile ilgili kaynaklar arasında hangisi YOKTUR?",
+      "options": [
+        "Tüm Netflix yığınına 360 derece bakış",
+        "Netflix deney (A/B test) platformu",
+        "Netflix öneri sistemleri (Beyond the 5 stars)",
+        "Netflix'in benzersiz ID servisi Snowflake"
+      ],
+      "answer": 3,
+      "explain": "Snowflake, Twitter'a aittir. Diğer üçü listede Netflix başlığı altında yer alır."
+    },
+    {
+      "q": "Kitabın kapanış mesajına göre hayalindeki işe ulaşmanın anahtarı nedir?",
+      "options": [
+        "Şans",
+        "Tek bir zor problemi mükemmel çözmek",
+        "Uzun soluklu emek ve pratik — 'practice makes perfect'",
+        "Sadece sertifika toplamak"
+      ],
+      "answer": 2,
+      "explain": "Kapanış, bunun uzun bir yolculuk olduğunu, çok zaman ve emek gerektirdiğini ve pratiğin mükemmelleştirdiğini vurgular."
+    }
+  ],
+  "interview_tips": [
+    "Mülakattan önce hedef şirketin mühendislik blogunu oku; kullandıkları teknolojileri ve sistemleri tanı (Level 3, Adım 1'deki 'tech stack / mevcut servisler' sorusunda işe yarar).",
+    "Vaka çalışmalarını okurken hem ortak prensipleri hem de alttaki teknolojileri not et.",
+    "Her teknoloji için 'hangi problemi çözüyor?' sorusunu cevaplayabilir ol; mülakatta bir teknoloji önerirken gerekçesini söyle.",
+    "Okuduğun gerçek sistemleri daha önce öğrendiğin kavramlara bağla (ör. Snowflake ↔ unique ID, Dynamo ↔ key-value store).",
+    "Öğrenme kitapla bitmez: düzenli okuma ve pratik, uzun bir yolculuğun parçası."
+  ],
+  "glossary": [
+    {
+      "term": "Engineering blog",
+      "tr": "Şirketlerin teknik deneyimlerini ve sistemlerini paylaştığı blog"
+    },
+    {
+      "term": "Case study",
+      "tr": "Gerçek bir sistemin nasıl tasarlandığını anlatan vaka çalışması"
+    },
+    {
+      "term": "Denormalization",
+      "tr": "Okumayı hızlandırmak için veriyi kasıtlı olarak tekrarlı saklamak"
+    },
+    {
+      "term": "Memcache(d)",
+      "tr": "Bellek içi, dağıtık key-value cache sistemi"
+    },
+    {
+      "term": "Dynamo",
+      "tr": "Amazon'un yüksek kullanılabilir key-value store tasarımı"
+    },
+    {
+      "term": "Bigtable",
+      "tr": "Google'ın yapılandırılmış veri için dağıtık depolama sistemi"
+    },
+    {
+      "term": "Google File System (GFS)",
+      "tr": "Google'ın dağıtık dosya sistemi"
+    },
+    {
+      "term": "Haystack",
+      "tr": "Facebook'un fotoğraf depolama sistemi"
+    },
+    {
+      "term": "TAO",
+      "tr": "Facebook'un sosyal grafik için dağıtık veri deposu"
+    },
+    {
+      "term": "Snowflake",
+      "tr": "Twitter'ın yüksek ölçekte benzersiz ID üreten servisi"
+    },
+    {
+      "term": "Differential Synchronization",
+      "tr": "Ortak düzenlenen belgeleri farklar üzerinden eşitleme yaklaşımı (Google Docs ile anılır)"
+    },
+    {
+      "term": "A/B testing",
+      "tr": "İki ya da daha fazla varyantı gerçek kullanıcılarla karşılaştırarak deney yapma"
+    },
+    {
+      "term": "Social graph",
+      "tr": "Kullanıcılar arasındaki arkadaşlık/takip ilişkilerinin grafı"
+    },
+    {
+      "term": "Erlang",
+      "tr": "Eşzamanlı ve dağıtık sistemler için tasarlanmış programlama dili (Facebook sohbetinde kullanıldı)"
+    }
+  ],
+  "reading_list": [
+    {
+      "title": "Facebook Timeline: Brought To You By The Power Of Denormalization",
+      "company": "Facebook",
+      "topic": "Zaman tüneli verisini denormalizasyonla hızlı sunmak",
+      "related_levels": [
+        1,
+        11
+      ]
+    },
+    {
+      "title": "Scale at Facebook",
+      "company": "Facebook",
+      "topic": "Genel ölçekleme deneyimleri",
+      "related_levels": [
+        1
+      ]
+    },
+    {
+      "title": "Building Timeline: Scaling up to hold your life story",
+      "company": "Facebook",
+      "topic": "Kullanıcının tüm geçmişini tutan zaman tünelini ölçeklemek",
+      "related_levels": [
+        11
+      ]
+    },
+    {
+      "title": "Erlang at Facebook (Facebook chat)",
+      "company": "Facebook",
+      "topic": "Sohbet altyapısında Erlang kullanımı",
+      "related_levels": [
+        12
+      ]
+    },
+    {
+      "title": "Facebook Chat",
+      "company": "Facebook",
+      "topic": "Gerçek zamanlı sohbet sistemi",
+      "related_levels": [
+        12
+      ]
+    },
+    {
+      "title": "Finding a needle in Haystack: Facebook's photo storage",
+      "company": "Facebook",
+      "topic": "Fotoğraf depolama",
+      "related_levels": [
+        14,
+        15
+      ]
+    },
+    {
+      "title": "Serving Facebook Multifeed: Efficiency, performance gains through redesign",
+      "company": "Facebook",
+      "topic": "Akış (feed) sunumunun yeniden tasarımı",
+      "related_levels": [
+        11
+      ]
+    },
+    {
+      "title": "Scaling Memcache at Facebook",
+      "company": "Facebook",
+      "topic": "Memcache ile cache katmanını ölçeklemek",
+      "related_levels": [
+        1
+      ]
+    },
+    {
+      "title": "TAO: Facebook's Distributed Data Store for the Social Graph",
+      "company": "Facebook",
+      "topic": "Sosyal grafik için dağıtık veri deposu",
+      "related_levels": [
+        11
+      ]
+    },
+    {
+      "title": "Amazon Architecture",
+      "company": "Amazon",
+      "topic": "Genel mimari",
+      "related_levels": [
+        1
+      ]
+    },
+    {
+      "title": "Dynamo: Amazon's Highly Available Key-value Store",
+      "company": "Amazon",
+      "topic": "Yüksek kullanılabilir key-value store",
+      "related_levels": [
+        5,
+        6
+      ]
+    },
+    {
+      "title": "A 360 Degree View Of The Entire Netflix Stack",
+      "company": "Netflix",
+      "topic": "Tüm teknoloji yığınına genel bakış",
+      "related_levels": [
+        14
+      ]
+    },
+    {
+      "title": "It's All A/Bout Testing: The Netflix Experimentation Platform",
+      "company": "Netflix",
+      "topic": "A/B test / deney platformu",
+      "related_levels": []
+    },
+    {
+      "title": "Netflix Recommendations: Beyond the 5 stars (Part 1)",
+      "company": "Netflix",
+      "topic": "Öneri sistemleri",
+      "related_levels": []
+    },
+    {
+      "title": "Netflix Recommendations: Beyond the 5 stars (Part 2)",
+      "company": "Netflix",
+      "topic": "Öneri sistemleri",
+      "related_levels": []
+    },
+    {
+      "title": "Google Architecture",
+      "company": "Google",
+      "topic": "Genel mimari",
+      "related_levels": [
+        1
+      ]
+    },
+    {
+      "title": "The Google File System",
+      "company": "Google",
+      "topic": "Dağıtık dosya sistemi",
+      "related_levels": [
+        15
+      ]
+    },
+    {
+      "title": "Differential Synchronization (Google Docs)",
+      "company": "Google",
+      "topic": "Ortak düzenlenen belgelerin senkronizasyonu",
+      "related_levels": [
+        15
+      ]
+    },
+    {
+      "title": "YouTube Architecture",
+      "company": "YouTube",
+      "topic": "Video platformu mimarisi",
+      "related_levels": [
+        14
+      ]
+    },
+    {
+      "title": "Seattle Conference on Scalability: YouTube Scalability",
+      "company": "YouTube",
+      "topic": "Video platformunu ölçeklemek",
+      "related_levels": [
+        14
+      ]
+    },
+    {
+      "title": "Bigtable: A Distributed Storage System for Structured Data",
+      "company": "Google",
+      "topic": "Yapılandırılmış veri için dağıtık depolama",
+      "related_levels": [
+        6
+      ]
+    },
+    {
+      "title": "Instagram Architecture: 14 Million Users, Terabytes Of Photos, 100s Of Instances, Dozens Of Technologies",
+      "company": "Instagram",
+      "topic": "Fotoğraf paylaşım uygulamasını ölçeklemek",
+      "related_levels": [
+        1
+      ]
+    },
+    {
+      "title": "The Architecture Twitter Uses To Deal With 150M Active Users",
+      "company": "Twitter",
+      "topic": "Yüksek trafikli zaman tüneli mimarisi",
+      "related_levels": [
+        11
+      ]
+    },
+    {
+      "title": "Scaling Twitter: Making Twitter 10000 Percent Faster",
+      "company": "Twitter",
+      "topic": "Performans iyileştirme ve ölçekleme",
+      "related_levels": [
+        1
+      ]
+    },
+    {
+      "title": "Announcing Snowflake",
+      "company": "Twitter",
+      "topic": "Yüksek ölçekte benzersiz ID üreten ağ servisi",
+      "related_levels": [
+        7
+      ]
+    },
+    {
+      "title": "Timelines at Scale",
+      "company": "Twitter",
+      "topic": "Zaman tünellerini ölçekte üretmek",
+      "related_levels": [
+        11
+      ]
+    },
+    {
+      "title": "How Uber Scales Their Real-Time Market Platform",
+      "company": "Uber",
+      "topic": "Gerçek zamanlı pazar platformu",
+      "related_levels": []
+    },
+    {
+      "title": "Scaling Pinterest",
+      "company": "Pinterest",
+      "topic": "Ölçekleme yolculuğu",
+      "related_levels": [
+        1
+      ]
+    },
+    {
+      "title": "Pinterest Architecture Update",
+      "company": "Pinterest",
+      "topic": "Mimari güncellemesi",
+      "related_levels": [
+        1
+      ]
+    },
+    {
+      "title": "A Brief History of Scaling LinkedIn",
+      "company": "LinkedIn",
+      "topic": "Ölçekleme tarihçesi",
+      "related_levels": [
+        1
+      ]
+    },
+    {
+      "title": "Flickr Architecture",
+      "company": "Flickr",
+      "topic": "Fotoğraf paylaşım mimarisi",
+      "related_levels": [
+        1
+      ]
+    },
+    {
+      "title": "How We've Scaled Dropbox",
+      "company": "Dropbox",
+      "topic": "Bulut depolama/senkronizasyon ölçekleme",
+      "related_levels": [
+        15
+      ]
+    },
+    {
+      "title": "The WhatsApp Architecture Facebook Bought For $19 Billion",
+      "company": "WhatsApp",
+      "topic": "Mesajlaşma mimarisi",
+      "related_levels": [
+        12
+      ]
+    }
+  ],
+  "engineering_blogs": [
+    "Airbnb",
+    "Amazon",
+    "Asana",
+    "Atlassian",
+    "Bittorrent",
+    "Cloudera",
+    "Docker",
+    "Dropbox",
+    "eBay",
+    "Facebook",
+    "GitHub",
+    "Google",
+    "Groupon",
+    "Highscalability",
+    "Instacart",
+    "Instagram",
+    "Linkedin",
+    "Mixpanel",
+    "Netflix",
+    "Nextdoor",
+    "PayPal",
+    "Pinterest",
+    "Quora",
+    "Reddit",
+    "Salesforce",
+    "Shopify",
+    "Slack",
+    "Soundcloud",
+    "Spotify",
+    "Stripe",
+    "System design primer",
+    "Twitter",
+    "Thumbtack",
+    "Uber",
+    "Yahoo",
+    "Yelp",
+    "Zoom"
+  ]
+}

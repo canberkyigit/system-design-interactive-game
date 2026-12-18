@@ -1,0 +1,3 @@
+# Yalnızca yerel test için indirilen Three.js kopyaları; site bunları CDN'den yükler
+vendor/
+.DS_Store

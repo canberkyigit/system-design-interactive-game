@@ -1,0 +1,655 @@
+{
+  "id": 5,
+  "title_en": "Design Consistent Hashing",
+  "title_tr": "Halka Ustası: Consistent Hashing",
+  "tagline": "Bu level'ın sonunda modulo hashing'in neden çöktüğünü gösterebilecek, hash ring üzerinde key'leri sunuculara yerleştirebilecek, virtual node'larla yükü dengeleyebilecek ve sunucu eklenip çıkarıldığında hangi key'lerin taşınacağını tam olarak bulabileceksin.",
+  "story": "Müzik akış girişimi Ritimhane'nin cache kümesi büyüyor; dün gece tek bir cache sunucusu çöktü ve neredeyse tüm istekler cache miss'e düşüp veritabanını yerle bir etti. Altyapı lideri Kerem sana döner bir halka uzatıyor: 'Sunucu ekleyip çıkarınca key'lerin çoğu yerinden oynamasın, yük de dengeli dağılsın.' Halkayı çevir, sanal düğümlerini yerleştir ve bir daha cache fırtınası koparmadan kümeyi büyüt.",
+  "builds_on": [
+    "ch01 vertical-vs-horizontal: consistent hashing, yatay ölçeklemede istek/veriyi sunuculara verimli ve eşit dağıtmanın aracıdır.",
+    "ch01 cache-tier: rehashing probleminin zararı cache miss fırtınası olarak ortaya çıkar; cache'in neden kritik olduğunu bilmek gerekir.",
+    "ch01 sharding / resharding / celebrity-hotspot: sharding'de veri dağıtımı, yeniden dağıtım (resharding) ve ünlü (hotspot) key sorunu burada consistent hashing ile hafifletilir.",
+    "ch04 synchronization-issue: dağıtık sistemlerde durumun birden çok sunucuya yayılması fikri; bu bölüm verinin hangi sunucuya düşeceğini belirler.",
+    "İleri bağlantı: ch06 (key-value store) ve sonraki bölümler partitioning için bu bölümdeki hash ring'i doğrudan kullanır."
+  ],
+  "concepts": [
+    {
+      "id": "rehashing-problem",
+      "name": "Rehashing problem — Modulo hashing'in yeniden dağıtım sorunu",
+      "explain": "N cache sunucusu arasında yükü dağıtmanın yaygın yolu serverIndex = hash(key) % N formülüdür; N sunucu havuzunun boyutudur. Örnekte 4 sunucu ve 8 key var; key0'ın hash'i 18358617, 18358617 % 4 = 1 olduğu için istemci veriyi server 1'den alır. Sunucu havuzu sabitken ve veri dağılımı eşitken bu yöntem iyi çalışır. Ancak sunucu eklenince veya çıkarılınca sorun başlar: server 1 düşerse havuz 3 olur; hash değerleri aynı kalır ama % 3 uygulanınca çoğu key farklı indekse düşer. Sonuç olarak yalnızca ölü sunucudaki key'ler değil, key'lerin çoğu yeniden dağıtılır.",
+      "key_points": [
+        "Formül: serverIndex = hash(key) % N",
+        "Sabit havuz + eşit dağılımda iyi çalışır",
+        "N değişince (ekleme/çıkarma) çoğu key başka sunucuya kayar",
+        "Kitap örneği: 8 key'den 5'i yer değiştirir, oysa çöken sunucuda sadece 2 key vardı"
+      ],
+      "analogy": "Sınıftaki öğrencileri 'numaran mod 4' ile 4 sıraya oturtmak gibi: bir sıra kırılınca herkesi 'mod 3' ile yeniden yerleştirirsin ve neredeyse bütün sınıf yer değiştirir; sadece kırık sıradakiler değil.",
+      "visual": "Dört renkli sunucu kutusu (0-3) altında key etiketleri. 'server 1'i kapat' butonuna basınca kutu grileşir, formül hash % 4 → hash % 3'e döner ve yer değiştiren key'ler (key0, key3, key4, key5, key7) kırmızı parlayarak yeni sunuculara uçar; yerinde kalanlar (key1, key2, key6) beyaz kalır. Sayaç: '5/8 key taşındı'."
+    },
+    {
+      "id": "cache-miss-storm",
+      "name": "Storm of cache misses — Cache miss fırtınası",
+      "explain": "Modulo hashing'de bir sunucu düştüğünde key'lerin çoğu yeni bir sunucuya eşlenir. Bu, cache istemcilerinin büyük kısmının veriyi aramak için yanlış sunucuya gitmesi demektir. Aranan veri yeni sunucuda henüz olmadığı için toplu bir cache miss fırtınası kopar ve tüm yük arkadaki veri kaynağına biner. Consistent hashing bu problemi hafifletmek için kullanılan etkili bir tekniktir.",
+      "key_points": [
+        "Key'lerin çoğu yeni sunucuya eşlenir → istemciler yanlış sunucuya gider",
+        "Sonuç: aynı anda çok sayıda cache miss",
+        "Çözüm: consistent hashing ile yalnızca küçük bir kısmı taşımak"
+      ],
+      "analogy": "Bir kütüphanede raf numaralandırma sistemini bir gecede değiştirmek: ertesi sabah herkes kitabı eski yerinde arar, bulamaz ve hepsi aynı anda tek bir görevliye koşar.",
+      "visual": "Cache sunucularının arkasında bir veritabanı silindiri. Modulo modunda bir sunucu düşünce cache'ten kırmızı 'MISS' oklarından oluşan bir sağanak veritabanına yağar ve DB yük göstergesi tavan yapar; consistent hashing modunda aynı olayda sadece ince bir miss akışı görülür."
+    },
+    {
+      "id": "consistent-hashing-definition",
+      "name": "Consistent hashing — Tutarlı hashleme",
+      "explain": "Consistent hashing, hash tablosu yeniden boyutlandırıldığında ortalama olarak yalnızca k/n key'in yeniden eşlenmesini gerektiren özel bir hashleme türüdür; k key sayısı, n slot (sunucu) sayısıdır. Geleneksel hash tablolarında slot sayısının değişmesi neredeyse tüm key'lerin yeniden eşlenmesine yol açar. Amaç, yatay ölçeklemede isteği ve veriyi sunuculara verimli ve eşit dağıtırken değişimin etkisini küçük tutmaktır. Algoritma MIT'de Karger ve arkadaşları tarafından ortaya konmuştur.",
+      "key_points": [
+        "Yeniden boyutlandırmada ortalama k/n key taşınır",
+        "Geleneksel hash tablosunda neredeyse tüm key'ler taşınır",
+        "Yatay ölçeklemenin temel tekniklerinden",
+        "Karger ve ark., MIT"
+      ],
+      "analogy": "Yeni bir garson işe başladığında tüm masaları baştan dağıtmak yerine, yalnızca komşu garsonun birkaç masasını ona devretmek.",
+      "visual": "Yan yana iki sayaç: 'Modulo: taşınan key %' ve 'Consistent: taşınan key %'. Sunucu ekle/çıkar butonuna basıldıkça modulo tarafı %70-80 civarında zıplarken consistent tarafı ~1/n civarında kalır; altında k/n formülü canlı hesaplanır."
+    },
+    {
+      "id": "hash-space-ring",
+      "name": "Hash space & hash ring — Hash uzayı ve halka",
+      "explain": "Hash fonksiyonu f olarak SHA-1 kullanıldığını varsayalım. SHA-1'in çıktı aralığı, yani hash space'i, 0'dan 2^160 − 1'e kadar uzanır: x0 = 0, xn = 2^160 − 1 ve diğer tüm hash değerleri bu ikisinin arasına düşer. Bu doğrusal aralığın iki ucunu birleştirirsen bir halka elde edersin: hash ring. Halkada en büyük değerden sonra tekrar 0 gelir; bu sayede 'saat yönünde ilerle' kuralı her zaman bir sonuç verir.",
+      "key_points": [
+        "SHA-1 hash space: 0 … 2^160 − 1",
+        "x0 = 0, xn = 2^160 − 1",
+        "Doğrunun iki ucu birleştirilince hash ring oluşur",
+        "Halkada sarma (wrap-around): en büyük değerden sonra 0"
+      ],
+      "analogy": "Saat kadranı gibi: 12'den sonra tekrar 1 gelir; uzun bir cetveli büküp iki ucunu birleştirince sonsuz bir pist elde edersin.",
+      "visual": "Önce yatay bir çizgi: sol uç '0', sağ uç '2^160 − 1'. Animasyonla çizgi bükülüp uçları birleşerek 3D bir halkaya (torus) dönüşür; birleşme noktasında '0 = 2^160' etiketi parlar."
+    },
+    {
+      "id": "hash-servers",
+      "name": "Hash servers — Sunucuları halkaya yerleştirme",
+      "explain": "Key'ler için kullanılan aynı f hash fonksiyonu sunuculara da uygulanır: sunucunun IP adresi veya adı hashlenir ve çıkan değer halkadaki konumunu belirler. Örnekte 4 sunucu (s0, s1, s2, s3) halkaya yerleştirilir. Böylece sunucular ve key'ler aynı uzayda yaşar ve konumları doğrudan karşılaştırılabilir.",
+      "key_points": [
+        "Sunucu konumu = f(server IP veya adı)",
+        "Key'lerle aynı hash fonksiyonu ve aynı uzay",
+        "Örnek: 4 sunucu halkada"
+      ],
+      "analogy": "Dairesel bir koşu pistine kontrol noktaları dikmek: her kontrol noktasının yeri, adının şifrelenmesiyle belirleniyor.",
+      "visual": "Halkada dört renkli sunucu düğümü belirir; her biri IP etiketinden çıkan bir ışınla halkaya 'çakılır'."
+    },
+    {
+      "id": "hash-keys",
+      "name": "Hash keys — Key'leri halkaya yerleştirme",
+      "explain": "Cache key'leri de (key0, key1, key2, key3) halkaya hashlenir. Önemli fark: burada kullanılan hash fonksiyonu rehashing problemindekinden farklıdır ve hiçbir modulo işlemi yapılmaz. Key'in konumu doğrudan hash değeridir; sunucu sayısı formüle hiç girmez. Bu yüzden sunucu sayısı değişince key'in konumu değişmez.",
+      "key_points": [
+        "Key konumu = f(key), modulo YOK",
+        "Sunucu sayısı key konumunu etkilemez",
+        "Örnek: 4 key halkada"
+      ],
+      "analogy": "Evlerin adresi sokakta sabittir; mahalleye yeni bir postane açılması evlerin yerini değiştirmez, sadece hangi postanenin hizmet verdiğini değiştirir.",
+      "visual": "Halkaya küçük renkli küreler (key'ler) düşer; her birinin altında hash değeri yazar ve hiçbir yerde '% N' ifadesi görünmez (üstü çizili bir '% N' simgesi ipucu verir)."
+    },
+    {
+      "id": "server-lookup",
+      "name": "Server lookup — Saat yönünde arama",
+      "explain": "Bir key'in hangi sunucuda saklandığını bulmak için halkada key'in konumundan başlayıp saat yönünde ilerlenir; karşılaşılan ilk sunucu o key'in sunucusudur. Örnekte saat yönünde gidildiğinde key0 server 0'a, key1 server 1'e, key2 server 2'ye, key3 server 3'e düşer. Halkanın sonuna gelinirse arama baştan (0'dan) devam eder.",
+      "key_points": [
+        "Key konumundan saat yönünde ilerle",
+        "İlk karşılaşılan sunucu = sahibi",
+        "Halka sonunda başa sar",
+        "Uygulamada: sıralı sunucu konumlarında key hash'inden büyük-eşit ilk değeri bul"
+      ],
+      "analogy": "Dairesel bir otobüs hattında durağa gelen yolcu: saat yönünde giden ilk otobüse biner.",
+      "visual": "Key küresinden saat yönünde parlayan bir iz halka üzerinde akar ve ilk sunucuya çarpınca durur; key o sunucunun rengine boyanır. Oyuncu bir key'e tıklayınca arama animasyonu yeniden oynar."
+    },
+    {
+      "id": "add-server",
+      "name": "Add a server — Sunucu ekleme",
+      "explain": "Saat yönünde arama kuralı sayesinde yeni sunucu eklemek, key'lerin yalnızca küçük bir kısmının yeniden dağıtılmasını gerektirir. Örnekte server 4 eklendiğinde yalnızca key0 taşınır: daha önce key0'dan saat yönünde ilk karşılaşılan sunucu server 0 idi, şimdi ise araya giren server 4'tür. key1, key2 ve key3 aynı sunucularda kalır.",
+      "key_points": [
+        "Yeni sunucu yalnızca kendi ile saat yönünün tersindeki önceki sunucu arasındaki key'leri devralır",
+        "Örnek: server 4 eklenince sadece key0 taşınır (s0 → s4)",
+        "Diğer key'ler yerinde kalır"
+      ],
+      "analogy": "Dairesel hatta yeni bir otobüs durağı açılınca sadece hemen önündeki birkaç yolcunun bineceği otobüs değişir; hattın geri kalanı etkilenmez.",
+      "visual": "Halkaya yeni bir sunucu (s4) iner; yalnızca key0 kırmızı yanıp sönerek s0'dan s4'e kayar. Diğer key'ler sabit ve sakin; köşede 'Taşınan: 1/4' sayacı."
+    },
+    {
+      "id": "remove-server",
+      "name": "Remove a server — Sunucu çıkarma",
+      "explain": "Bir sunucu kaldırıldığında da consistent hashing ile yalnızca küçük bir kısım key yeniden dağıtılır. Örnekte server 1 kaldırılınca sadece key1, saat yönündeki bir sonraki sunucu olan server 2'ye taşınır. Diğer key'ler etkilenmez.",
+      "key_points": [
+        "Kaldırılan sunucunun key'leri saat yönündeki bir sonraki sunucuya geçer",
+        "Örnek: s1 kaldırılınca yalnızca key1 → s2",
+        "Geri kalan key'ler aynı kalır"
+      ],
+      "analogy": "Dairesel hatta bir durak kapanınca o durağın yolcuları bir sonraki durağa yürür; diğer duraklardakiler hiçbir şey fark etmez.",
+      "visual": "s1 halkadan söner; key1 saat yönünde kayarak s2'ye bağlanır. Modulo modunda aynı olayın yarattığı büyük kaos yan panelde küçük bir karşılaştırma klibi olarak oynar."
+    },
+    {
+      "id": "basic-approach-issues",
+      "name": "Two issues in the basic approach — Temel yaklaşımın iki sorunu",
+      "explain": "Temel adımlar şunlardır: sunucuları ve key'leri düzgün (uniform) dağılımlı bir hash fonksiyonuyla halkaya yerleştir; bir key'in sunucusunu bulmak için key konumundan saat yönünde ilk sunucuya git. Bu yaklaşımın iki sorunu vardır. Birincisi, sunucular eklenip çıkarıldıkça her sunucunun partition'ını (halkada komşu iki sunucu arasındaki hash aralığı) eşit boyutta tutmak imkânsızdır; bir partition çok küçük, diğeri oldukça büyük olabilir. Örneğin s1 kaldırılırsa s2'nin partition'ı s0 ve s3'ünkünün iki katına çıkar. İkincisi, key dağılımı eşit olmayabilir: sunucular halkada belirli konumlara toplanırsa key'lerin çoğu tek bir sunucuya (ör. server 2) düşer, server 1 ve server 3 ise hiç veri almaz.",
+      "key_points": [
+        "Partition = halkada komşu sunucular arasındaki hash aralığı",
+        "Sorun 1: partition boyutları eşit tutulamaz (s1 gidince s2'nin payı 2x)",
+        "Sorun 2: key dağılımı dengesiz olabilir (bazı sunucular boş kalır)",
+        "Çözüm: virtual nodes (replicas)"
+      ],
+      "analogy": "Yuvarlak bir pastayı rastgele yerlerden bıçakla kesmek: bazı dilimler incecik, bazıları dev olur; bir kesik kaldırılınca komşu dilim birden ikiye katlanır.",
+      "visual": "Halkada her sunucunun partition'ı kendi renginde yay olarak boyanır. s1 kaldırılınca s2'nin yayı s0 ve s3'ün iki katına uzar (çift yönlü ok ile işaretli). İkinci sahnede sunucular halkanın bir köşesine toplanmış; key'lerin neredeyse hepsi tek sunucuya akarken diğer iki sunucunun yük çubuğu sıfırda."
+    },
+    {
+      "id": "virtual-nodes",
+      "name": "Virtual nodes (replicas) — Sanal düğümler",
+      "explain": "Virtual node, gerçek bir sunucuyu temsil eden halka üzerindeki noktadır; her sunucu halkada birden çok virtual node ile temsil edilir. Örnekte server 0 için s0_0, s0_1, s0_2; server 1 için s1_0, s1_1, s1_2 vardır. 3 sayısı keyfî seçilmiştir; gerçek sistemlerde çok daha fazladır. Böylece her sunucu tek bir büyük partition yerine birçok küçük partition'dan sorumlu olur. Arama kuralı aynıdır: key'den saat yönünde ilk virtual node'a gidilir ve o node hangi sunucuyu temsil ediyorsa key oradadır; örneğin k0'dan saat yönünde ilk karşılaşılan s1_1 ise k0 server 1'dedir.",
+      "key_points": [
+        "Her fiziksel sunucu = halkada çok sayıda virtual node",
+        "İsimlendirme: s0_0, s0_1, s0_2 … (sunucu_indeks)",
+        "Arama: saat yönünde ilk virtual node → onun gerçek sunucusu",
+        "Her sunucu çok sayıda küçük partition yönetir → daha dengeli dağılım"
+      ],
+      "analogy": "Bir pizza zincirinin şehre tek büyük şube yerine aynı markadan birçok küçük kiosk açması: her kiosk yakınındaki siparişleri alır, toplamda şirketin payı şehrin her yerine eşit yayılır.",
+      "visual": "Her sunucunun rengi halkada birden çok noktada belirir (s0 mor noktalar, s1 mavi noktalar). Virtual node sayısı slider'ı artırıldıkça renkli yaylar küçülüp halkaya serpiştirilir ve altta sunucu başına yük çubukları birbirine yaklaşır."
+    },
+    {
+      "id": "vnode-std-deviation",
+      "name": "Standard deviation vs. vnode count — Denge ve bellek takası",
+      "explain": "Halkaya serpiştirilen sanal düğüm sayısı arttıkça sunucular arasındaki yük farkı küçülür; bunu ölçmenin yolu standart sapmaya, yani yüklerin ortalama etrafında ne kadar saçıldığına bakmaktır. Bölümün atıf yaptığı bir deneyde sunucu başına 100 sanal düğümle standart sapma ortalamanın yaklaşık %10'u, 200 sanal düğümle yaklaşık %5'i çıkmıştır; sayı büyüdükçe sapma daha da azalır. Ama bedava değildir: her sanal düğümün konum ve sahiplik bilgisi bir yerde tutulmalıdır, dolayısıyla metadata için gereken alan büyür. Denge ile bellek arasındaki bu takas bir ayar düğmesidir; sanal düğüm sayısını sisteminin ihtiyacına göre seçersin.",
+      "key_points": [
+        "Daha çok vnode → daha küçük standart sapma → daha dengeli dağılım",
+        "100 vnode ≈ ortalamanın %10'u, 200 vnode ≈ %5'i standart sapma",
+        "Bedel: vnode metadata'sı için daha fazla bellek/alan",
+        "Sayı sistem gereksinimine göre ayarlanır"
+      ],
+      "analogy": "Bir tarlaya tohumu tek avuçla atmak yerine yüzlerce küçük avuçla serpmek: tohum daha eşit yayılır ama hangi avucu nereye attığını not etmek için daha uzun bir defter gerekir.",
+      "visual": "Grafik: x ekseni vnode sayısı, y ekseni 'standart sapma / ortalama %'. Eğri 100'de ~%10, 200'de ~%5 işaretlerinden geçerek aşağı iner; yanında artan bir 'metadata bellek' çubuğu. Oyuncu slider ile iki değeri dengeleyen tatlı noktayı arar."
+    },
+    {
+      "id": "find-affected-keys",
+      "name": "Find affected keys — Etkilenen aralığı bulma",
+      "explain": "Sunucu eklenince veya çıkarılınca verinin bir kısmı yeniden dağıtılmalıdır; etkilenen aralık şöyle bulunur. Ekleme: yeni eklenen sunucu s4'ten başlayıp saat yönünün tersine ilerlenir ve ilk karşılaşılan sunucuda (s3) durulur; s3 ile s4 arasındaki key'ler s4'e taşınır. Çıkarma: kaldırılan sunucu s1'den saat yönünün tersine ilk sunucuya (s0) kadar gidilir; s0 ile s1 arasındaki key'ler s1'in saat yönündeki bir sonraki sunucusu olan s2'ye taşınır.",
+      "key_points": [
+        "Ekleme: yeni sunucudan saat yönü TERSİNE ilk sunucuya kadar olan aralık → yeni sunucuya",
+        "Örnek: s4 eklendi → (s3, s4] aralığı s4'e",
+        "Çıkarma: kaldırılan sunucudan saat yönü tersine ilk sunucuya kadar olan aralık → saat yönündeki bir sonraki sunucuya",
+        "Örnek: s1 kaldırıldı → (s0, s1] aralığı s2'ye"
+      ],
+      "analogy": "Dairesel bir pistte yeni bir su istasyonu kurulduğunda, sadece önceki istasyondan yeni istasyona kadar olan koşucular artık yeni istasyondan su alır.",
+      "visual": "Yeni sunucu eklendiğinde halkada ondan saat yönü tersine doğru bir 'tarama ışığı' ilerler ve önceki sunucuya çarpınca durur; taranan yay sarıya boyanır ve içindeki key'ler yeni sunucuya akar. Çıkarmada aynı tarama kaldırılan noktadan başlar, sarı yaydaki key'ler saat yönündeki bir sonraki sunucuya akar."
+    },
+    {
+      "id": "consistent-hashing-benefits",
+      "name": "Benefits — Consistent hashing'in faydaları",
+      "explain": "Consistent hashing'in üç faydası öne çıkar: sunucu eklenip çıkarıldığında yeniden dağıtılan key sayısı en aza iner; veri daha eşit dağıldığı için yatay ölçeklemek kolaylaşır; hotspot key problemini hafifletir. Belirli bir shard'a aşırı erişim o sunucuyu boğabilir; örneğin çok popüler birkaç ünlünün verisi aynı shard'a düşerse o shard aşırı yüklenir. Consistent hashing veriyi daha eşit dağıtarak bu riski azaltır.",
+      "key_points": [
+        "Minimum key yeniden dağıtımı",
+        "Daha eşit dağılım → kolay yatay ölçekleme",
+        "Hotspot (ünlü key) problemini hafifletir"
+      ],
+      "analogy": "Bir konser alanında ünlü sanatçıların imza masalarını tek köşeye toplamak yerine alana yaymak: hiçbir koridor tıkanmaz.",
+      "visual": "Üç ünlü key (yıldız ikonlu) önce tek bir shard'a yığılıp o sunucuyu kırmızıya boyar; virtual node'lar açılınca yıldızlar farklı sunuculara dağılır ve tüm sunucular yeşil kalır."
+    },
+    {
+      "id": "real-world-usage",
+      "name": "Real-world usage — Gerçek dünyada kullanım",
+      "explain": "Consistent hashing birçok önemli gerçek sistemde kullanılır: Amazon'un Dynamo veritabanının partitioning bileşeni, Apache Cassandra'da kümedeki veri partitioning'i, Discord sohbet uygulaması, Akamai CDN'i ve Maglev ağ load balancer'ı. Bu, tekniğin veri tabanlarından CDN'e ve load balancer'a kadar geniş bir yelpazede temel yapı taşı olduğunu gösterir.",
+      "key_points": [
+        "Amazon Dynamo: partitioning",
+        "Apache Cassandra: küme içi veri partitioning",
+        "Discord: sohbet uygulaması",
+        "Akamai: CDN",
+        "Maglev: ağ load balancer"
+      ],
+      "analogy": "Aynı anahtar deseninin evden ofise, arabadan kasaya kadar farklı kilitlerde kullanılması gibi: bir kez öğrenince her yerde tanırsın.",
+      "visual": "Halkanın etrafında beş uydu ikon (veritabanı, veritabanı, sohbet balonu, CDN bulutu, load balancer) döner; her birine tıklayınca halkayı nasıl kullandığını anlatan tek satırlık balon çıkar."
+    }
+  ],
+  "flows": [
+    {
+      "name": "Modulo hashing lookup (rehashing problemi)",
+      "steps": [
+        "İstemci key'i hash fonksiyonundan geçirir: hash(key).",
+        "serverIndex = hash(key) % N hesaplanır (N = sunucu havuzu boyutu).",
+        "İstemci serverIndex numaralı cache sunucusuna gider.",
+        "Bir sunucu düşerse N azalır; aynı hash için farklı indeks çıkar.",
+        "Key'lerin çoğu yanlış sunucuya yönlenir → cache miss fırtınası."
+      ]
+    },
+    {
+      "name": "Consistent hashing key lookup",
+      "steps": [
+        "Sunucular (veya virtual node'ları) IP/ad hash'iyle halkaya yerleştirilmiştir.",
+        "Key, modulo olmadan aynı hash uzayına hashlenir ve halkadaki konumu bulunur.",
+        "Key konumundan saat yönünde ilerlenir.",
+        "İlk karşılaşılan sunucu (ya da virtual node'un temsil ettiği gerçek sunucu) key'in sahibidir.",
+        "Halkanın sonuna gelinirse 0'dan devam edilir."
+      ]
+    },
+    {
+      "name": "Sunucu ekleme (redistribution)",
+      "steps": [
+        "Yeni sunucu (s4) hash'lenip halkaya yerleştirilir.",
+        "s4'ten saat yönünün tersine ilerlenip ilk sunucu (s3) bulunur.",
+        "s3 ile s4 arasındaki key'ler belirlenir.",
+        "Bu key'ler s4'e taşınır (önceden saat yönündeki sonraki sunucuda duruyorlardı).",
+        "Diğer tüm key'ler yerinde kalır."
+      ]
+    },
+    {
+      "name": "Sunucu çıkarma (redistribution)",
+      "steps": [
+        "Kaldırılacak sunucu (s1) belirlenir.",
+        "s1'den saat yönünün tersine ilerlenip ilk sunucu (s0) bulunur.",
+        "s0 ile s1 arasındaki key'ler belirlenir.",
+        "Bu key'ler s1'den saat yönündeki bir sonraki sunucu s2'ye taşınır.",
+        "s1 halkadan kaldırılır; diğer key'ler etkilenmez."
+      ]
+    }
+  ],
+  "numbers": [
+    {
+      "label": "Modulo formülü",
+      "value": "serverIndex = hash(key) % N",
+      "note": "N değişince çoğu key yeniden eşlenir."
+    },
+    {
+      "label": "Tablo 5-1 hash değerleri",
+      "value": "key0=18358617, key1=26143584, key2=18131146, key3=35863496, key4=34085809, key5=27581703, key6=38164978, key7=22530351",
+      "note": "Modulo örneğinin ham verisi; mini oyunlarda kullanılabilir."
+    },
+    {
+      "label": "hash % 4 (4 sunucu)",
+      "value": "key0→1, key1→0, key2→2, key3→0, key4→1, key5→3, key6→2, key7→3",
+      "note": "Başlangıç dağılımı: s0={key1,key3}, s1={key0,key4}, s2={key2,key6}, s3={key5,key7}."
+    },
+    {
+      "label": "hash % 3 (server 1 düştükten sonra)",
+      "value": "key0→0, key1→0, key2→1, key3→2, key4→1, key5→0, key6→1, key7→0 (indeks 0=server0, 1=server2, 2=server3)",
+      "note": "8 key'den 5'i (key0, key3, key4, key5, key7) sunucu değiştirir; düşen sunucuda yalnızca 2 key vardı."
+    },
+    {
+      "label": "Consistent hashing taşınan key",
+      "value": "Ortalama k/n (k = key sayısı, n = slot sayısı)",
+      "note": "Geleneksel hash tablosunda neredeyse tüm key'ler taşınır."
+    },
+    {
+      "label": "SHA-1 hash space",
+      "value": "0 … 2^160 − 1",
+      "note": "Halkanın uç değerleri; x0 = 0, xn = 2^160 − 1."
+    },
+    {
+      "label": "Örnek ring",
+      "value": "4 sunucu, 4 key (key0→s0, key1→s1, key2→s2, key3→s3)",
+      "note": "Saat yönünde arama örneği."
+    },
+    {
+      "label": "Sunucu ekleme örneği",
+      "value": "s4 eklenince yalnızca key0 taşınır (s0 → s4)",
+      "note": "Etkinin ne kadar küçük olduğunu gösterir."
+    },
+    {
+      "label": "Sunucu çıkarma örneği",
+      "value": "s1 çıkınca yalnızca key1 taşınır (s1 → s2)",
+      "note": "Etkinin ne kadar küçük olduğunu gösterir."
+    },
+    {
+      "label": "Partition dengesizliği",
+      "value": "s1 kaldırılınca s2'nin partition'ı s0 ve s3'ünkünün 2 katı",
+      "note": "Temel yaklaşımın birinci sorunu."
+    },
+    {
+      "label": "Örnek virtual node sayısı",
+      "value": "Sunucu başına 3 (s0_0, s0_1, s0_2; s1_0, s1_1, s1_2)",
+      "note": "Keyfî seçilmiştir; gerçek sistemlerde çok daha fazladır."
+    },
+    {
+      "label": "Standart sapma (vnode deneyi)",
+      "value": "100 vnode → ortalamanın ~%10'u; 200 vnode → ~%5'i",
+      "note": "Daha çok vnode daha dengeli dağılım ama daha fazla metadata alanı demek."
+    }
+  ],
+  "tradeoffs": [
+    {
+      "topic": "Key'leri sunuculara dağıtma yöntemi",
+      "options": [
+        {
+          "name": "Modulo hashing (hash % N)",
+          "pros": [
+            "Çok basit",
+            "Sabit havuz ve eşit dağılımda iyi çalışır"
+          ],
+          "cons": [
+            "Sunucu eklenince/çıkınca key'lerin çoğu yeniden eşlenir",
+            "Cache miss fırtınasına yol açar"
+          ]
+        },
+        {
+          "name": "Consistent hashing (hash ring)",
+          "pros": [
+            "Ortalama yalnızca k/n key taşınır",
+            "Yatay ölçeklemeyi kolaylaştırır",
+            "Hotspot'ları hafifletir (vnode ile)"
+          ],
+          "cons": [
+            "Temel halinde partition boyutları ve key dağılımı dengesiz olabilir",
+            "Halka/vnode metadata'sını yönetmek gerekir"
+          ]
+        }
+      ],
+      "verdict": "Sunucu havuzu değişkense (ölçekleme, arıza) consistent hashing; havuz hiç değişmiyorsa modulo yeterli olabilir."
+    },
+    {
+      "topic": "Virtual node sayısı",
+      "options": [
+        {
+          "name": "Az virtual node",
+          "pros": [
+            "Az metadata, az bellek"
+          ],
+          "cons": [
+            "Yüksek standart sapma, dengesiz yük",
+            "Partition boyutları dengesiz"
+          ]
+        },
+        {
+          "name": "Çok virtual node",
+          "pros": [
+            "Düşük standart sapma (200 vnode ≈ %5)",
+            "Daha dengeli dağılım"
+          ],
+          "cons": [
+            "Virtual node verisi için daha fazla alan"
+          ]
+        }
+      ],
+      "verdict": "Bir takastır; virtual node sayısını sistemin denge ve bellek gereksinimlerine göre ayarla."
+    }
+  ],
+  "simulation": {
+    "title": "Halka Ustası: Fırtınasız Ölçekleme",
+    "goal": "5 olaydan oluşan bir senaryoda (2 sunucu ekleme, 1 arıza/çıkarma, 1 ünlü key akını, 1 büyük ekleme) her olay sonrası: (a) taşınan key sayısı ideal k/n değerinin (oran olarak 1/n) en fazla 1.5 katı olsun, (b) sunucu başına yükün standart sapması ortalamanın %15'inin altında kalsın, (c) virtual node metadata bütçesi (toplam en fazla 1.000 vnode) aşılmasın. Her olayda üç koşulu da tutturursan 3 yıldız.",
+    "mechanic": "Ekranda dönebilen bir hash ring (2D halka veya Three.js 3D halka). Halkada renkli sunucu noktaları (virtual node'lar dahil) ve küçük gri key parçacıkları var; her key sahibi olan sunucunun rengini alır. Oyuncu kontrolleri: 'Sunucu ekle' (yeni sunucu adı girilir, hash'i hesaplanıp halkaya iner), 'Sunucu çıkar / arızalandır' (bir sunucuya tıklanır), sunucu başına 'Virtual node sayısı' slider'ı (1-300), 'Mod' anahtarı (Modulo % N / Consistent hashing), 'Key yükle' butonu (10.000 rastgele key), 'Etkilenen aralığı göster' toggle'ı. Her işlemde key'lerin yeni sahibi hesaplanır; taşınan key'ler sahibinin rengine doğru kısa bir uçuş animasyonuyla geçer ve 'Taşınan: x / k' sayacı ile cache miss göstergesi güncellenir. Modulo modunda bir sunucu çıkarıldığında key'lerin büyük bölümü uçar ve arkadaki veritabanı silindiri kırmızıya döner (cache miss fırtınası). Alt panelde sunucu başına yük çubukları ve canlı 'standart sapma / ortalama %' göstergesi, yanında metadata bellek çubuğu. Ünlü key olayında 3 yıldızlı key'e saniyede çok istek gelir; bu key'lerin aynı sunucuda yığılması o sunucuyu ısıtır. Başarısızlık: bir sunucunun yükü ortalamanın 2 katını aşarsa sunucu kızarır ve duman çıkarır; taşınan key oranı eşiği aşarsa 'Cache fırtınası!' uyarısı belirir. Skor = Σ olaylar (100 − taşınma cezası − dengesizlik cezası − bellek cezası).",
+    "params": "Hash uzayı: gerçek kitap SHA-1 (0 … 2^160 − 1) kullanır; tarayıcıda performans için SHA-1 çıktısının ilk 32 biti (0 … 2^32 − 1) kullanılabilir ve arayüzde 'SHA-1 uzayının ölçekli gösterimi' notu düşülür. Başlangıç: 4 sunucu (s0-s3), sunucu başına 1 vnode (temel yaklaşım) — oyuncu artırabilir; örnek mod için 3 vnode. Key sayısı: 10.000 (öğretici mod: 4 key ve 8 key Tablo 5-1). Ünlü key sayısı: 3, istek ağırlığı normal key'in 50 katı. Eşikler: taşınma ≤ 1.5 × (1/n), std/ortalama ≤ %15, toplam vnode ≤ 1.000.",
+    "logic": "pos(x) = ilk 32 bit(SHA1(x)) (veya tam 160 bit BigInt). Sunucu s'nin vnode'ları: v = 0..V−1 için pos(s + '_' + v) (ör. 's0_0', 's0_1'), her biri gerçek sunucu s'ye referans verir. ring = tüm vnode'ların pos'a göre artan sıralı listesi. LOOKUP(key): h = pos(key) (modulo YOK); ring'de pos >= h olan ilk vnode'u ikili arama ile bul; yoksa ring[0] (wrap-around); sahibi = vnode.server. ADD(s): s'nin vnode'larını ekle; her yeni vnode p için, ring'de p'den saat yönü tersindeki önceki vnode q bulunur; (q.pos, p.pos] aralığındaki key'ler p.server'a taşınır (önceki sahipleri p'den saat yönündeki sonraki vnode'du). REMOVE(s): s'nin her vnode'u p için önceki vnode q ve sonraki vnode r (s'ye ait olmayan ilk vnode) bulunur; (q.pos, p.pos] aralığındaki key'ler r.server'a taşınır; sonra p ring'den silinir. Etkilenen aralık görselleştirmesi bu (q, p] yaylarını sarı boyar. MODULO modu: owner = servers[ hashInt(key) mod N ], servers dizisi aktif sunucuların sıralı listesi; N değişince tüm key'ler yeniden hesaplanır (Tablo 5-1 doğrulaması: hash % 4 → [1,0,2,0,1,3,2,3]; server1 düşünce aktif=[s0,s2,s3], hash % 3 → [0,0,1,2,1,0,1,0] → sahipler [s0,s0,s2,s3,s2,s0,s2,s0]; taşınan = key0,key3,key4,key5,key7 = 5/8). METRİKLER: moved = sahibi değişen key sayısı; idealMoved ≈ k/n (n = işlem sonrası sunucu sayısı); loads[s] = s'ye düşen key sayısı (ünlü key'ler ağırlığıyla); stdRatio = std(loads)/mean(loads); metadata = toplam vnode sayısı. Beklenen davranış: V=1 iken stdRatio yüksek; V≈100'de ~%10, V≈200'de ~%5 civarına iner (kitaptaki deneyle uyumlu yaklaşık değerler).",
+    "teaches": [
+      "rehashing-problem",
+      "cache-miss-storm",
+      "consistent-hashing-definition",
+      "hash-space-ring",
+      "server-lookup",
+      "add-server",
+      "remove-server",
+      "basic-approach-issues",
+      "virtual-nodes",
+      "vnode-std-deviation",
+      "find-affected-keys",
+      "consistent-hashing-benefits"
+    ],
+    "three_d": "Three.js: yatay duran, hafif eğimli parlak bir torus halka; 0 noktasında küçük bir işaret (0 = 2^160). Sunucu vnode'ları halka üzerinde renkli kristal prizmalar, key'ler halkanın etrafında yörüngede küçük küreler. Lookup animasyonunda key küresinden saat yönünde ışık izi akıp ilk prizmaya çarpar. Ekleme/çıkarmada etkilenen yay altın sarısı parlar ve yalnızca o yaydaki küreler yeni prizmaya kavis çizerek uçar. Modulo modunda halka yerine düz bir raf dizisi gösterilir; sunucu düşünce kürelerin çoğu aynı anda havalanır (fırtına efekti). Kamera halkanın etrafında sürüklenerek döndürülebilir."
+  },
+  "mini_interactions": [
+    {
+      "concept": "rehashing-problem",
+      "type": "calculator",
+      "spec": "Tablo 5-1'deki 8 key ve hash değerleri gösterilir. Adım 1: oyuncu her key için hash % 4'ü seçer (doğru: key0=1, key1=0, key2=2, key3=0, key4=1, key5=3, key6=2, key7=3). Adım 2: server 1 düşer; aktif sunucular [server0, server2, server3] indeks 0,1,2. Oyuncu hash % 3'ü seçer (doğru: 0,0,1,2,1,0,1,0) ve yer değiştiren key'leri işaretler. Doğru taşınanlar: key0 (s1→s0), key3 (s0→s3), key4 (s1→s2), key5 (s3→s0), key7 (s3→s0) = 5/8; yerinde kalanlar key1, key2, key6. Kapanış mesajı: düşen sunucuda yalnızca 2 key vardı ama 5 key taşındı."
+    },
+    {
+      "concept": "server-lookup",
+      "type": "step-animation",
+      "spec": "Halkada saat yönünde sırayla: key0, s0, key1, s1, key2, s2, key3, s3 konumlandırılmış. Oyuncu her key'e tıklayıp saat yönünde ilerleyerek sunucusunu seçer. Doğru: key0→s0, key1→s1, key2→s2, key3→s3. Sonra s4, key0 ile s0 arasına (key0'dan saat yönünde sonra, s0'dan önce) eklenir; oyuncu taşınan key'leri işaretler. Doğru: yalnızca key0 (s0 → s4). Ardından s1 kaldırılır; doğru: yalnızca key1 (s1 → s2)."
+    },
+    {
+      "concept": "find-affected-keys",
+      "type": "drag-order",
+      "spec": "Halkada s0, s1, s2, s3 ve aralarda key'ler. Görev A (ekleme): s4, s3 ile s0 arasına eklendi; oyuncu etkilenen yayı sürükleyerek işaretler. Doğru: s4'ten saat yönü tersine s3'e kadar olan aralık; bu aralıktaki key'ler s4'e taşınır. Görev B (çıkarma): s1 kaldırıldı; doğru yay s1'den saat yönü tersine s0'a kadar; bu key'ler s2'ye taşınır. Yanlış yön (saat yönünde tarama) seçilirse ipucu: 'Etkilenen key'ler, yeni/kaldırılan sunucunun öncesindedir.'"
+    },
+    {
+      "concept": "virtual-nodes",
+      "type": "slider",
+      "spec": "Sunucu başına vnode sayısı slider'ı (1, 3, 10, 50, 100, 200, 300). 4 sunucu, 10.000 key. Her konumda yük çubukları ve std/ortalama % gösterilir; 100 civarında ~%10, 200 civarında ~%5 işaretleri referans çizgisi olarak çizilir. Aynı anda 'metadata bellek' çubuğu doğrusal artar. Soru: 'Standart sapmayı ortalamanın ~%5'ine indirmek için kitaptaki deneye göre kaç vnode gerekir?' Doğru: 200. İkinci ekranda örnek halka: s0_0, s0_1, s0_2, s1_0, s1_1, s1_2; k0'dan saat yönünde ilk vnode s1_1 → oyuncu doğru sunucuyu seçer: server 1."
+    },
+    {
+      "concept": "basic-approach-issues",
+      "type": "toggle",
+      "spec": "Sahne 1: 4 sunucu, eşit aralıklı partition'lar. 's1'i kaldır' toggle'ı ile s2'nin partition yayının s0 ve s3'ünkünün 2 katı olduğu gösterilir; oyuncudan oranı girmesi istenir (doğru: 2). Sahne 2: sunucular halkanın dar bir bölgesine toplanmış; oyuncu hangi sunucunun key'lerin çoğunu aldığını seçer (doğru: server 2; server 1 ve server 3 boş). Sonra 'virtual nodes' toggle'ı açılınca dağılımın dengelendiği gösterilir."
+    },
+    {
+      "concept": "real-world-usage",
+      "type": "sort-into-buckets",
+      "spec": "Kartları 'Consistent hashing kullandığı kitapta belirtilen sistem' ve 'Bölümün faydası' kovalarına ayır. Sistemler: Amazon Dynamo (partitioning), Apache Cassandra (veri partitioning), Discord, Akamai CDN, Maglev load balancer. Faydalar: minimum key yeniden dağıtımı, kolay yatay ölçekleme, hotspot key problemini hafifletme."
+    }
+  ],
+  "quiz": [
+    {
+      "q": "4 cache sunucusu ve hash(key) % 4 kullanan bir sistemde server 1 çöküyor ve formül hash % 3'e dönüyor. Tablo 5-1'deki 8 key'den kaçı sunucu değiştirir?",
+      "options": [
+        "2",
+        "5",
+        "8",
+        "4"
+      ],
+      "answer": 1,
+      "explain": "key0, key3, key4, key5, key7 olmak üzere 5 key taşınır; oysa çöken sunucuda yalnızca 2 key (key0, key4) vardı. '2' cevabı cazip çünkü sadece ölü sunucunun key'lerinin taşınacağını varsayar; modulo hashing'de N değişince key'lerin çoğu yeniden eşlenir."
+    },
+    {
+      "q": "Modulo hashing kullanan bir cache kümesinde bir sunucu düştükten sonra veritabanı yükü aniden patlıyor. Bunun en doğru açıklaması nedir?",
+      "options": [
+        "Veritabanı indeksleri bozulmuştur",
+        "Load balancer sağlık kontrolünü kapatmıştır",
+        "Key'lerin çoğu farklı sunuculara eşlendiği için istemciler yanlış sunucuya gidip toplu cache miss yaşar",
+        "Sadece düşen sunucudaki key'ler kaybolmuştur, bu normaldir"
+      ],
+      "answer": 2,
+      "explain": "N değişince çoğu key'in sunucu indeksi değişir; istemciler veriyi yanlış sunucuda arar ve cache miss fırtınası veritabanına biner. 'Sadece düşen sunucudaki key'ler' cevabı consistent hashing'in davranışıdır, modulo'nun değil."
+    },
+    {
+      "q": "Consistent hashing'de hash tablosu yeniden boyutlandırıldığında ortalama kaç key yeniden eşlenir? (k = key sayısı, n = slot sayısı)",
+      "options": [
+        "k/n",
+        "k − n",
+        "Neredeyse tüm k key",
+        "n/k"
+      ],
+      "answer": 0,
+      "explain": "Tanıma göre ortalama yalnızca k/n key taşınır. 'Neredeyse tüm key'ler' geleneksel hash tablolarının davranışıdır."
+    },
+    {
+      "q": "Hash fonksiyonu olarak SHA-1 kullanılıyorsa hash ring'in kapsadığı değer aralığı nedir?",
+      "options": [
+        "0 … 2^32 − 1",
+        "0 … 2^64 − 1",
+        "1 … 2^160",
+        "0 … 2^160 − 1"
+      ],
+      "answer": 3,
+      "explain": "SHA-1'in hash space'i 0'dan 2^160 − 1'e kadardır; iki uç birleştirilerek halka oluşur. 2^32 cazip olabilir ama o SHA-1'in değil, daha kısa hash'lerin aralığıdır."
+    },
+    {
+      "q": "Hash ring'de bir key'in hangi sunucuda saklandığı nasıl bulunur?",
+      "options": [
+        "Key konumundan saat yönünün tersine giderek ilk sunucu",
+        "Key konumundan saat yönünde giderek karşılaşılan ilk sunucu",
+        "hash(key) % sunucu sayısı",
+        "Key'e en yakın sunucu, yön fark etmez"
+      ],
+      "answer": 1,
+      "explain": "Kural, key konumundan saat yönünde ilerleyip ilk sunucuyu bulmaktır. Saat yönünün tersine tarama, etkilenen aralığı bulurken kullanılır; lookup için değil. Modulo ise bu yöntemde hiç kullanılmaz."
+    },
+    {
+      "q": "Halkada saat yönünde sıra şöyle: s3 → key0 → s0. Yeni sunucu s4, key0 ile s0 arasına (key0'dan sonra, s0'dan önce) ekleniyor. Ne olur?",
+      "options": [
+        "Tüm key'ler yeniden dağıtılır",
+        "Yalnızca s3'te duran key'ler s4'e taşınır",
+        "key0, s0'dan s4'e taşınır; diğer key'ler yerinde kalır",
+        "Hiçbir key taşınmaz; s4 boş başlar"
+      ],
+      "answer": 2,
+      "explain": "Etkilenen aralık s4'ten saat yönü tersine ilk sunucu s3'e kadardır ve key0 bu aralıktadır; key0'dan saat yönünde ilk karşılaşılan sunucu artık s4 olduğu için key0 s4'e taşınır. Diğer key'ler etkilenmez. 'Hiçbir key taşınmaz' cevabı, yeni sunucunun kendinden önceki aralığı devraldığını gözden kaçırır."
+    },
+    {
+      "q": "Halkadaki s1 sunucusu kaldırılıyor; saat yönünde sıra s0 → s1 → s2. Hangi key'ler nereye taşınır?",
+      "options": [
+        "s1 ile s2 arasındaki key'ler s0'a",
+        "Tüm key'ler eşit olarak kalan sunuculara",
+        "s0 ile s1 arasındaki key'ler s0'a",
+        "s0 ile s1 arasındaki key'ler s2'ye"
+      ],
+      "answer": 3,
+      "explain": "Kaldırılan s1'den saat yönü tersine ilk sunucu s0'dır; aradaki key'ler artık saat yönünde ilk karşılaştıkları sunucu olan s2'ye gider. s0'a gideceğini düşünmek yön kuralını ters uygulamaktır."
+    },
+    {
+      "q": "Temel consistent hashing yaklaşımında (sunucu başına tek nokta) hangi iki sorun ortaya çıkar?",
+      "options": [
+        "Hash çakışması ve yavaş lookup",
+        "Partition boyutlarının eşit tutulamaması ve key dağılımının dengesiz olabilmesi",
+        "Modulo hesaplamasının pahalı olması ve SHA-1'in güvensizliği",
+        "Key'lerin halkadan düşmesi ve sunucuların konumunu değiştirmesi"
+      ],
+      "answer": 1,
+      "explain": "Sunucular eklenip çıkarıldıkça partition'lar eşit kalmaz (ör. s1 gidince s2'nin payı 2 katına çıkar) ve sunucular kümelenirse key'lerin çoğu tek sunucuya düşer. Çözüm virtual node'lardır."
+    },
+    {
+      "q": "Virtual node'lu bir halkada k0'dan saat yönünde ilk karşılaşılan nokta s1_1. k0 hangi sunucuda saklanır?",
+      "options": [
+        "server 0",
+        "s1_1 adlı ayrı bir fiziksel sunucuda",
+        "server 1",
+        "Bir sonraki fiziksel sunucu olan server 2"
+      ],
+      "answer": 2,
+      "explain": "s1_1, server 1'in virtual node'larından biridir; virtual node gerçek sunucuya referans verir, bu yüzden k0 server 1'dedir. Virtual node ayrı bir fiziksel makine değildir."
+    },
+    {
+      "q": "Ekip, sunucular arasındaki yük dağılımının standart sapmasını ortalamanın yaklaşık %5'ine indirmek istiyor. Bölümdeki deneye göre ne yapmalı ve bedeli nedir?",
+      "options": [
+        "Sunucu başına ~200 virtual node; bedeli vnode verisi için daha fazla alan",
+        "Sunucu başına ~10 virtual node; bedeli yok",
+        "Hash fonksiyonunu modulo ile değiştirmek; bedeli daha çok taşınma",
+        "Sunucu başına ~100 virtual node; bedeli daha yüksek gecikme"
+      ],
+      "answer": 0,
+      "explain": "Deneye göre 200 vnode'da standart sapma ortalamanın ~%5'i, 100 vnode'da ~%10'udur. Daha çok vnode dağılımı dengeler ama virtual node bilgilerini saklamak için daha fazla alan gerekir. 100 vnode %10 civarında kalır."
+    },
+    {
+      "q": "Üç çok popüler ünlünün verisi aynı shard'a düşüyor ve o sunucu sürekli aşırı yükleniyor. Bölüm bu durumu nasıl adlandırır ve consistent hashing nasıl yardımcı olur?",
+      "options": [
+        "Race condition; kilitlerle çözülür",
+        "Hotspot key problemi; veriyi daha eşit dağıtarak hafifletir",
+        "Split brain; quorum ile çözülür",
+        "Cache miss fırtınası; TTL artırılarak çözülür"
+      ],
+      "answer": 1,
+      "explain": "Belirli bir shard'a aşırı erişim hotspot key problemidir; consistent hashing veriyi daha eşit dağıtarak bu riski azaltır. Cache miss fırtınası, modulo hashing'de sunucu sayısı değiştiğinde oluşan farklı bir sorundur."
+    },
+    {
+      "q": "Aşağıdakilerden hangisi bölümde consistent hashing'i kullandığı belirtilen gerçek sistemlerden biri DEĞİLDİR?",
+      "options": [
+        "Apache Cassandra",
+        "Akamai CDN",
+        "Maglev load balancer",
+        "Lyft rate limiting bileşeni"
+      ],
+      "answer": 3,
+      "explain": "Bölüm Dynamo, Cassandra, Discord, Akamai ve Maglev'i sayar. Lyft'in açık kaynak bileşeni Bölüm 4'te rate limiting kuralları örneği olarak geçer, consistent hashing listesinde yoktur."
+    }
+  ],
+  "interview_tips": [
+    "Önce problemi göster: hash % N ile bir sunucu düşünce key'lerin çoğunun taşındığını ve cache miss fırtınası oluştuğunu somut bir örnekle anlat.",
+    "Tanımı net ver: yeniden boyutlandırmada ortalama yalnızca k/n key taşınır; geleneksel hash tablosunda neredeyse hepsi.",
+    "Halkayı adım adım kur: hash space (SHA-1: 0 … 2^160 − 1) → halka → sunucuları IP/ad ile hashle → key'leri modulo olmadan hashle → saat yönünde lookup.",
+    "Ekleme/çıkarma senaryolarını ve etkilenen aralığı (saat yönü tersine ilk sunucuya kadar) doğru yönle açıkla; yön karıştırmak yaygın bir hatadır.",
+    "Temel yaklaşımın iki sorununu (eşit olmayan partition'lar, dengesiz key dağılımı) kendiliğinden gündeme getir ve virtual node'larla çöz.",
+    "Virtual node takasını sayılarla söyle: 100 vnode ≈ %10, 200 vnode ≈ %5 standart sapma; bedeli metadata alanı; sayı gereksinime göre ayarlanır.",
+    "Wrap-up: faydalar (minimum taşınma, kolay yatay ölçekleme, hotspot hafifletme) ve gerçek kullanım örnekleri (Dynamo, Cassandra, Discord, Akamai, Maglev).",
+    "Tuzak: key hash'lerken modulo kullanmak ya da virtual node'u ayrı fiziksel sunucu sanmak."
+  ],
+  "glossary": [
+    {
+      "term": "Horizontal scaling",
+      "tr": "Daha fazla sunucu ekleyerek ölçekleme."
+    },
+    {
+      "term": "Rehashing",
+      "tr": "Sunucu sayısı değişince key'lerin yeniden hashlenip yeniden dağıtılması."
+    },
+    {
+      "term": "Modular operation (%)",
+      "tr": "Bölümden kalanı alan işlem; hash % N ile sunucu indeksi bulunur."
+    },
+    {
+      "term": "Server pool",
+      "tr": "Kullanılabilir sunucuların kümesi; boyutu N."
+    },
+    {
+      "term": "Cache miss",
+      "tr": "Aranan verinin cache'te bulunamaması."
+    },
+    {
+      "term": "Consistent hashing",
+      "tr": "Yeniden boyutlandırmada ortalama yalnızca k/n key'i taşıyan hashleme tekniği."
+    },
+    {
+      "term": "Hash function",
+      "tr": "Girdiyi sabit aralıkta bir sayıya dönüştüren fonksiyon."
+    },
+    {
+      "term": "SHA-1",
+      "tr": "Çıktı uzayı 0 … 2^160 − 1 olan kriptografik hash fonksiyonu."
+    },
+    {
+      "term": "Hash space",
+      "tr": "Hash fonksiyonunun üretebileceği tüm değerlerin aralığı."
+    },
+    {
+      "term": "Hash ring",
+      "tr": "Hash uzayının iki ucu birleştirilerek oluşturulan halka."
+    },
+    {
+      "term": "Server lookup",
+      "tr": "Key konumundan saat yönünde ilk sunucuyu bulma işlemi."
+    },
+    {
+      "term": "Partition",
+      "tr": "Halkada komşu iki sunucu arasındaki hash aralığı."
+    },
+    {
+      "term": "Uniform distribution",
+      "tr": "Değerlerin aralığa eşit olasılıkla yayılması."
+    },
+    {
+      "term": "Virtual node (replica)",
+      "tr": "Gerçek bir sunucuyu halkada temsil eden çoklu noktalardan biri."
+    },
+    {
+      "term": "Standard deviation",
+      "tr": "Verinin ortalama etrafında ne kadar yayıldığının ölçüsü."
+    },
+    {
+      "term": "Redistribution",
+      "tr": "Sunucu ekleme/çıkarma sonrası key'lerin yeni sunuculara taşınması."
+    },
+    {
+      "term": "Clockwise / anticlockwise",
+      "tr": "Saat yönü / saat yönünün tersi."
+    },
+    {
+      "term": "Hotspot key",
+      "tr": "Aşırı erişilen ve tek shard'ı boğabilen key."
+    },
+    {
+      "term": "Shard",
+      "tr": "Verinin bölünmüş parçalarından birini tutan birim/sunucu."
+    },
+    {
+      "term": "Dynamo",
+      "tr": "Amazon'un partitioning'de consistent hashing kullanan key-value veritabanı."
+    },
+    {
+      "term": "Apache Cassandra",
+      "tr": "Küme içi veri partitioning'de consistent hashing kullanan dağıtık veritabanı."
+    },
+    {
+      "term": "Maglev",
+      "tr": "Consistent hashing kullanan ağ load balancer'ı."
+    }
+  ]
+}

@@ -1,0 +1,665 @@
+{
+  "id": 8,
+  "title_en": "Design A URL Shortener",
+  "title_tr": "Kısalt ve Işınla",
+  "tagline": "Bu level sonunda 100 milyon/gün URL üreten bir URL kısaltıcıyı; API'sinden base 62 dönüşümüne, 301/302 seçiminden cache'li yönlendirmeye kadar uçtan uca tasarlayabileceksin.",
+  "story": "Yeni girişim ZıpLink seni baş mimar olarak işe aldı: devasa, parametrelerle dolu linkleri 7 karakterlik minik takma adlara çevirecek bir servis lazım. Günde 100 milyon yeni link, bunun 10 katı tıklama bekleniyor ve sistem 10 yıl dayanmalı. Önce soruları sor, hesapları yap, sonra hash fonksiyonunu seç ve yönlendirme hattını kur. Kısa link bozulursa milyonlarca tıklama boşluğa düşer, mimar!",
+  "builds_on": [
+    "Bölüm 1 (load balancer, stateless web tier, cache, database replication & sharding): yönlendirme hattı ve wrap-up'taki ölçekleme konuşması tamamen bu yapı taşlarına dayanır.",
+    "Bölüm 2 (back-of-the-envelope estimation): QPS, kayıt sayısı ve depolama hesapları aynı yöntemle yapılır.",
+    "Bölüm 3 (4 adımlı mülakat çerçevesi): bölüm kapsam netleştirme, high-level tasarım, deep dive ve wrap-up adımlarını izler.",
+    "Bölüm 4 (rate limiter): kötü niyetli kullanıcıların toplu kısaltma isteklerini IP vb. kurallarla süzmek için.",
+    "Bölüm 7 (distributed unique ID generator): base 62 yaklaşımı her yeni URL için global benzersiz bir ID'ye ihtiyaç duyar."
+  ],
+  "concepts": [
+    {
+      "id": "url-shortener-scope",
+      "name": "Scope & requirements — kapsamı netleştirme",
+      "explain": "URL kısaltıcı tek cümlelik bir ürün gibi görünse de mülakatta önce soru sorarak sınırları çizmen gerekir. Bu bölümdeki varsayımlar: günde 100 milyon yeni kısa URL üretilir, kısa URL mümkün olduğunca kısa olmalıdır, yalnızca rakamlar (0-9) ve büyük/küçük harfler (a-z, A-Z) kullanılabilir. Basitlik için kısa URL'ler silinemez ve güncellenemez. Temel kullanım senaryoları iki tanedir: uzun URL'den kısa URL üretmek ve kısa URL'den orijinal adrese yönlendirmek. Bunlara ek olarak yüksek erişilebilirlik, ölçeklenebilirlik ve hata toleransı da gereksinimdir.",
+      "key_points": [
+        "İki ana işlev: shortening (yazma) ve redirecting (okuma)",
+        "Karakter seti: [0-9, a-z, A-Z] = 62 karakter",
+        "Silme/güncelleme yok → tasarım sadeleşir",
+        "Non-functional: high availability, scalability, fault tolerance"
+      ],
+      "analogy": "Vestiyer görevlisi gibi: uzun ve hantal paltonu alır, sana küçük bir numara fişi verir; fişi gösterdiğinde paltonu geri getirir. Önce kaç misafir geleceğini ve fişte kaç hane olacağını sormadan vestiyer kurulmaz.",
+      "visual": "Solda upuzun, parametrelerle dolu bir URL şeridi; bir 'sıkıştırma presi' animasyonuyla 7 karakterlik parlak bir etikete dönüşür. Altta iki sekme: 'Kısalt' (yazma) ve 'Yönlendir' (okuma). Gereksinim kartları (100M/gün, 62 karakter, silme yok) tek tek masaya düşer."
+    },
+    {
+      "id": "url-estimation",
+      "name": "Back-of-the-envelope estimation — kaba hesap",
+      "explain": "Günde 100 milyon yazma, saniyede yaklaşık 100.000.000 / 86.400 ≈ 1160 yazma demektir. Okuma/yazma oranı 10:1 kabul edildiğinde saniyede yaklaşık 11.600 okuma (yönlendirme) gelir. Servis 10 yıl çalışacaksa 100 milyon × 365 × 10 = 365 milyar kayıt saklanmalıdır. Ortalama URL uzunluğu 100 byte varsayılır; bölüm 10 yıllık depolamayı 365 TB olarak verir. Bu hesapları mülakatçıyla birlikte yüksek sesle yürütmek, ikinizin aynı varsayımlar üzerinde anlaşmasını sağlar.",
+      "key_points": [
+        "Write QPS ≈ 1160",
+        "Read QPS ≈ 11.600 (10:1)",
+        "10 yılda 365 milyar kayıt",
+        "Ortalama URL = 100 byte; bölümdeki depolama tahmini 365 TB",
+        "Okuma ağırlıklı sistem → cache çok değerli"
+      ],
+      "analogy": "Düğün salonu kiralamadan önce davetli sayısını, kişi başı tabak sayısını ve kaç gün süreceğini kâğıda dökmek gibi; rakamlar mekânın büyüklüğünü belirler.",
+      "visual": "Bir hesap makinesi paneli: '100M/gün' kutusu bir saate akar ve saniyeye bölünür → 1160 sayacı. 10:1 kaldıracı çekilince okuma sayacı 11.600'e fırlar. Takvim yaprakları 10 yıl boyunca savrulurken kayıt sayacı 365 milyara tırmanır."
+    },
+    {
+      "id": "url-api",
+      "name": "REST API endpoints — iki uç nokta",
+      "explain": "İstemci ile sunucu REST tarzı iki endpoint üzerinden konuşur. Kısaltma için POST api/v1/data/shorten çağrılır; gövdede tek parametre vardır: {longUrl: longURLString} ve cevap olarak shortURL döner. Yönlendirme için GET api/v1/shortUrl çağrılır; sunucu HTTP yönlendirmesi için longURL'i döndürür. API'yi bu kadar sade tutmak, tasarımın geri kalanını bu iki akış etrafında düşünmeni kolaylaştırır.",
+      "key_points": [
+        "POST api/v1/data/shorten → {longUrl} gönder, shortURL al",
+        "GET api/v1/shortUrl → longURL ile HTTP redirect",
+        "Yazma POST, okuma GET: semantik olarak doğru fiiller"
+      ],
+      "analogy": "Postanede iki gişe: birinde mektubunu bırakıp takip numarası alırsın (POST), diğerinde takip numarasını verip mektubun nereye gittiğini öğrenirsin (GET).",
+      "visual": "İki gişeli bir bina; istemci karakteri POST gişesine uzun URL paketi uzatır, gişeden kısa etiket çıkar. GET gişesine etiket verilir, gişe bir ok tabelasıyla uzun adresi gösterir."
+    },
+    {
+      "id": "redirect-301-302",
+      "name": "301 vs 302 redirect — kalıcı mı geçici mi?",
+      "explain": "Sunucu kısa URL isteği aldığında, uzun URL'i Location başlığına koyarak bir yönlendirme cevabı döndürür. 301 'kalıcı olarak taşındı' demektir; tarayıcı bu cevabı cache'ler ve aynı kısa URL için sonraki istekler kısaltma servisine hiç uğramadan doğrudan hedef sunucuya gider. 302 'geçici olarak taşındı' demektir; her tıklama önce kısaltma servisine gelir, sonra hedefe yönlendirilir. Sunucu yükünü azaltmak öncelikse 301 mantıklıdır, çünkü aynı URL için yalnızca ilk istek servise ulaşır. Tıklama sayısı ve tıklamanın kaynağı gibi analytics verisi önemliyse 302 daha iyi seçimdir, çünkü her tıklamayı görürsün.",
+      "key_points": [
+        "301: tarayıcı cache'ler → daha az sunucu yükü, ama tıklamaları göremezsin",
+        "302: her istek servisten geçer → analytics kolay, yük daha fazla",
+        "Seçim önceliğe bağlı: yük mü, ölçüm mü?"
+      ],
+      "analogy": "301, eski adresine 'Kalıcı olarak taşındık' levhası asıp postacının yeni adresi ezberlemesi gibidir; postacı bir daha eski adrese uğramaz. 302 ise 'Geçici olarak yan dükkândayız' notudur; herkes önce eski kapıya gelip yönlendirilir, böylece kaç kişinin geldiğini sayabilirsin.",
+      "visual": "Bir tarayıcı, kısaltma sunucusu ve hedef sunucu yan yana. Mod anahtarı 301'deyken ilk paket sunucuya gider, tarayıcının üstünde 'cache' rozeti belirir ve sonraki paketler sunucuyu atlayarak doğrudan hedefe uçar; sunucunun tıklama sayacı 1'de donar. 302'de her paket sunucudan geçer, sayaç her tıklamada artar, sunucunun yük çubuğu yükselir."
+    },
+    {
+      "id": "hash-table-mapping",
+      "name": "Hash table mapping — <shortURL, longURL> eşlemesi",
+      "explain": "Yönlendirmenin en sezgisel hali bir hash table'dır: anahtar shortURL, değer longURL. longURL = hashTable.get(shortURL) ile değer bulunur ve yönlendirme yapılır. Kısaltma tarafında ise www.tinyurl.com/{hashValue} biçimindeki kısa URL için, uzun URL'i hashValue'ya eşleyen bir fonksiyon (fx) gerekir. Bu fonksiyonun iki şartı vardır: her longURL tek bir hashValue'ya gitmeli ve her hashValue tekrar ilgili longURL'e geri eşlenebilmelidir.",
+      "key_points": [
+        "Okuma: hashTable.get(shortURL) → redirect",
+        "Fonksiyon şartı 1: her longURL → tek bir hashValue",
+        "Fonksiyon şartı 2: her hashValue → longURL'e geri eşlenebilir",
+        "Başlangıç için iyi, ama tamamen bellekte tutmak gerçek dünyada uygun değil"
+      ],
+      "analogy": "Telefon rehberi: kısa takma ad (anahtar) yazınca uzun tam adres (değer) anında çıkar.",
+      "visual": "Kovalardan oluşan bir tablo; kısa kod bir kovaya düşer, kovadan uzun URL kartı çıkar. Sonra tablonun üzerinde 'RAM doldu' uyarısı yanıp söner, bir sonraki konsepte köprü kurar."
+    },
+    {
+      "id": "url-data-model",
+      "name": "Data model — url tablosu",
+      "explain": "Her şeyi bellekteki bir hash table'da tutmak başlangıç için iyidir, ama bellek sınırlı ve pahalı olduğu için gerçek sistemde yetmez. Daha iyi yol, <shortURL, longURL> eşlemesini ilişkisel bir veritabanında saklamaktır. Basitleştirilmiş tabloda üç kolon vardır: id (primary key), shortURL ve longURL. Base 62 yaklaşımında id, unique ID generator'ın ürettiği ve kısa URL'in kaynağı olan sayıdır.",
+      "key_points": [
+        "Tablo: id (PK), shortURL, longURL",
+        "Bellek yerine relational database: kalıcı ve daha ucuz",
+        "Okumaları hızlandırmak için önüne cache konur (redirect deep dive)",
+        "id değerini kısaltma akışında unique ID generator üretir (Bölüm 7); tablo bu sayıyı primary key olarak saklar"
+      ],
+      "analogy": "Cebindeki not kâğıdı (bellek) yerine arşiv dolabındaki numaralı klasörler: daha çok sığar, kaybolmaz.",
+      "visual": "Bellekteki parlayan ama küçük hash table kutusu taşar; kayıtlar bir veritabanı silindirine akar ve id | shortURL | longURL kolonlu bir tablo olarak dizilir. Örnek satır: 2009215674938 | zn9edcu | https://en.wikipedia.org/wiki/Systems_design."
+    },
+    {
+      "id": "hash-value-length",
+      "name": "Hash value length — kaç karakter yeter?",
+      "explain": "hashValue 62 farklı karakterden (10 rakam + 26 küçük + 26 büyük harf) oluşur. n karakterle 62^n farklı kod üretilebilir; aranan, 62^n ≥ 365 milyar olan en küçük n'dir. 62^6 ≈ 56,8 milyar yetmez, 62^7 ≈ 3,5 trilyon ise 365 milyarı rahatça karşılar. Bu yüzden hashValue uzunluğu 7 seçilir.",
+      "key_points": [
+        "62 karakter: 10 + 26 + 26",
+        "Kural: en küçük n öyle ki 62^n ≥ 365 milyar",
+        "n=6 → 56.800.235.584 (yetmez)",
+        "n=7 → 3.521.614.606.208 ≈ 3,5 trilyon (yeter)",
+        "Sonuç: 7 karakter"
+      ],
+      "analogy": "Plaka sistemi gibi: her hane 62 seçenekli bir kadranlı kilit; kaç kadran eklersen o kadar çok araç numaralandırırsın. 7 kadran, 10 yıllık araç filosuna yetiyor.",
+      "visual": "Bir kombinasyon kilidi: kullanıcı kadran ekledikçe (n=1..7) yanındaki çubuk logaritmik ölçekte büyür; 365 milyar seviyesinde kırmızı bir çizgi var. n=7'de çubuk çizgiyi geçer ve kilit 'klik' sesiyle açılır."
+    },
+    {
+      "id": "hash-collision-resolution",
+      "name": "Hash + collision resolution — hash'le, kırp, çakışırsa tekrar dene",
+      "explain": "İlk yaklaşım CRC32, MD5 veya SHA-1 gibi bilinen bir hash fonksiyonu kullanmaktır. Ancak en kısa çıktı bile (CRC32: 8 hex karakter, örn. 5cb54054) 7 karakterden uzundur; MD5 32, SHA-1 40 hex karakter üretir. Kısaltmak için hash'in ilk 7 karakteri alınır, ama bu çakışmalara (collision) yol açabilir. Çakışma olursa longURL'e önceden belirlenmiş bir string eklenip yeniden hash'lenir ve çakışma kalmayana kadar bu tekrarlanır. Yöntem çakışmayı ortadan kaldırır ama her istekte 'bu shortURL DB'de var mı?' sorgusu yapmak pahalıdır; bloom filter bu kontrolü hızlandırmak için kullanılabilir.",
+      "key_points": [
+        "CRC32/MD5/SHA-1 çıktısı 7 karakterden uzun",
+        "İlk 7 karakteri al → collision riski",
+        "Collision varsa: longURL + predefined string → tekrar hash",
+        "Her istekte DB kontrolü pahalı → bloom filter",
+        "Sabit uzunluk, ID generator gerekmez"
+      ],
+      "analogy": "Yeni doğan bebeğe isim koymak: ilk tercih edilen isim sınıfta zaten varsa, sonuna bir ek takıp tekrar kontrol edersin; ta ki sınıfta benzersiz olana dek.",
+      "visual": "Akış şeması animasyonu: longURL → hash makinesi → 7 karakterlik shortURL → 'DB'de var mı?' elması. 'Evet' ise kırmızı şimşek, longURL'e bir ek parça yapışır ve döngü başa döner; 'Hayır' ise yeşil tikle DB'ye kaydedilir. DB kontrolü her seferinde kum saati gösterir; bloom filter açılınca kontrol bir anlık bit dizisi taramasına dönüşür."
+    },
+    {
+      "id": "bloom-filter",
+      "name": "Bloom filter — hızlı üyelik testi",
+      "explain": "Bloom filter, bir elemanın bir kümede olup olmadığını az bellekle test eden olasılıksal bir tekniktir. Hash + collision resolution yaklaşımında her yeni kısa kod için veritabanını sorgulamak yerine önce bloom filter'a bakmak performansı artırır. Bölüm ayrıntıya girmez, yalnızca performans iyileştirmesi olarak önerir. Yaygın bilinen özelliği şudur: 'yok' cevabı kesindir, 'var' cevabı ise yanlış pozitif olabilir.",
+      "key_points": [
+        "Space-efficient, probabilistic membership test",
+        "Collision kontrolünde DB sorgusunu azaltır",
+        "Bölüm 9'da 'URL Seen?' için de kullanılır"
+      ],
+      "analogy": "Kapıdaki görevlinin hızlıca baktığı kısa bir şüpheli listesi: listede yoksan kesin girersin; listede gibi görünüyorsan ayrıntılı kimlik kontrolüne gidersin.",
+      "visual": "Bir bit dizisi şeridi; kısa kod birkaç hash okuyla belirli bitleri yakar. Sorgu yapılınca oklar bitlere bakar: hepsi yanıksa 'muhtemelen var', biri sönükse 'kesin yok'."
+    },
+    {
+      "id": "base62-conversion",
+      "name": "Base 62 conversion — sayıyı 62'lik tabana çevirme",
+      "explain": "Base conversion, aynı sayıyı farklı sayı sistemlerinde yazmaktır. hashValue için 62 karakter olduğundan base 62 kullanılır. Bölümdeki eşleme sırası: 0-9 → '0'..'9', 10-35 → 'a'..'z', 36-61 → 'A'..'Z' (yani 'a'=10, 'Z'=61). Sayı tekrar tekrar 62'ye bölünür, kalanlar karaktere çevrilir ve sondan başa okunur. Örnek: 11157 = 2×62² + 55×62¹ + 59×62⁰ → [2, 55, 59] → '2TX'. Bu yaklaşım benzersiz bir ID'ye dayandığı için çakışma imkânsızdır.",
+      "key_points": [
+        "Alfabe sırası: 0-9, a-z, A-Z",
+        "11157 → 2TX; 2009215674938 → zn9edcu",
+        "Uzunluk sabit değil, ID büyüdükçe artar",
+        "Unique ID generator gerektirir",
+        "Collision imkânsız (ID benzersiz)"
+      ],
+      "analogy": "Saati dakikaya, dakikayı saniyeye çevirmek gibi ama tersinden: 62'lik paketlere ayırıp kaç paket ve kaç artık kaldığını sayıyorsun.",
+      "visual": "Uzun bölme animasyonu: 11157 kutusu 62'lik bir bıçakla bölünür, kalan 59 düşer ve 'X' etiketine dönüşür; bölüm 179 tekrar bölünür, 55 → 'T'; 2 → '2'. Kalanlar alttan üste dizilip '2TX' olarak birleşir."
+    },
+    {
+      "id": "hash-vs-base62",
+      "name": "Hash + collision vs base 62 — karşılaştırma",
+      "explain": "İki yaklaşımın farkları dört eksende özetlenir. Hash + collision resolution sabit uzunlukta kısa URL üretir; base 62'de uzunluk sabit değildir ve ID büyüdükçe artar. Hash yaklaşımı unique ID generator gerektirmez; base 62 ise ona bağımlıdır. Hash'te çakışma mümkündür ve çözülmesi gerekir; base 62'de ID benzersiz olduğu için çakışma imkânsızdır. Hash'te bir sonraki kısa URL tahmin edilemez; base 62'de ID her yeni kayıtta 1 artıyorsa sıradaki kısa URL kolayca tahmin edilir, bu da bir güvenlik endişesidir. Bölümdeki tasarım base 62 dönüşümünü seçer.",
+      "key_points": [
+        "Uzunluk: sabit (hash) vs ID ile büyür (base62)",
+        "ID generator: gerekmez (hash) vs gerekir (base62)",
+        "Collision: mümkün (hash) vs imkânsız (base62)",
+        "Tahmin edilebilirlik: hayır (hash) vs evet, güvenlik endişesi (base62)",
+        "Bölümün seçimi: base 62"
+      ],
+      "analogy": "Hash yaklaşımı çekilişle rastgele kilit numarası vermek gibi (çakışma olabilir ama sıradaki tahmin edilemez); base 62 ise sıra numaratörü gibi (asla çakışmaz ama sıradaki numarayı herkes tahmin eder).",
+      "visual": "İki sütunlu bir 'dövüş kartı'; her satırda bir özellik belirir ve kazanan taraf yeşil yanar. Son satırda base 62 sütununda bir hırsız simgesi sıradaki kodu tahmin etmeye çalışır."
+    },
+    {
+      "id": "shortening-flow",
+      "name": "URL shortening deep dive — kısaltma akışı",
+      "explain": "Tasarımda base 62 kullanılır ve akış basit tutulur. Uzun URL girdidir; sistem önce bu longURL'in veritabanında olup olmadığına bakar. Varsa daha önce kısaltılmıştır ve mevcut shortURL döndürülür. Yoksa unique ID generator yeni bir benzersiz ID (primary key) üretir, ID base 62 ile shortURL'e çevrilir ve id, shortURL, longURL ile yeni bir satır yazılır. Örnek: https://en.wikipedia.org/wiki/Systems_design için ID 2009215674938 üretilir ve 'zn9edcu' olur.",
+      "key_points": [
+        "Önce 'longURL zaten var mı?' kontrolü → aynı uzun URL için tekrar kayıt yok",
+        "Yeni ise: ID üret → base 62 → DB'ye yaz",
+        "Distributed unique ID generator kritik (Bölüm 7)"
+      ],
+      "analogy": "Kütüphaneye yeni kitap gelince önce katalogda var mı diye bakılır; yoksa yeni bir demirbaş numarası verilir, etiket basılır ve kayıt deftere yazılır.",
+      "visual": "6 numaralı akış şeması kutuları sırayla yanar: 1 input → 2 'DB'de var mı?' elması → (evet) 3 shortURL dön; (hayır) 4 ID üret → 5 base 62 → 6 DB'ye kaydet. Örnek ID sayısı ekranda base 62 bıçağından geçip 'zn9edcu'ya dönüşür."
+    },
+    {
+      "id": "unique-id-generator-link",
+      "name": "Distributed unique ID generator — benzersiz ID kaynağı",
+      "explain": "Base 62 yaklaşımı her yeni URL için global olarak benzersiz bir ID ister. Yüksek derecede dağıtık bir ortamda böyle bir üreticiyi kurmak zordur; çözümler Bölüm 7'de ele alınmıştır. Bu bölümde ID üreticisi kara kutu gibi kullanılır ama mülakatta ona atıf yapmak önemlidir.",
+      "key_points": [
+        "Global benzersizlik şart",
+        "Dağıtık ortamda zor problem",
+        "Çözümler için Bölüm 7'ye bak"
+      ],
+      "analogy": "Ülke çapında aynı anda çalışan yüzlerce noterin, hiç çakışmayan belge numaraları vermesi gibi.",
+      "visual": "Birden fazla web sunucusu aynı anda bir 'ID makinesi'nden numara çeker; numaralar hiç çakışmadan akar."
+    },
+    {
+      "id": "redirect-flow-cache",
+      "name": "URL redirecting deep dive — cache'li yönlendirme",
+      "explain": "Okumalar yazmalardan çok daha fazla olduğu için <shortURL, longURL> eşlemesi bir cache'te tutulur. Kullanıcı kısa linke tıklar; load balancer isteği web sunucularından birine iletir. shortURL cache'teyse longURL hemen döner. Cache'te yoksa longURL veritabanından okunur; veritabanında da yoksa kullanıcı muhtemelen geçersiz bir kısa URL girmiştir. Son olarak longURL kullanıcıya döndürülür.",
+      "key_points": [
+        "Akış: user → load balancer → web server → cache → (miss) DB",
+        "Read-heavy (10:1) → cache büyük kazanç",
+        "DB'de de yoksa: geçersiz shortURL"
+      ],
+      "analogy": "Sık sorulan soruların cevabını masasının üstündeki not kâğıdında tutan danışma görevlisi: notta varsa anında söyler, yoksa arşive gider; arşivde de yoksa 'böyle bir kayıt yok' der.",
+      "visual": "User → LB → Web sunucuları → Cache/DB hattı. İstek paketleri numaralı adımlarla (1-5) ilerler; cache hit'te paket cache'ten yeşil parlayarak geri döner, miss'te DB'ye iner ve dönerken cache'e bir kopya bırakır. Geçersiz kodda paket DB'den kırmızı 'bulunamadı' ile döner."
+    },
+    {
+      "id": "url-wrapup",
+      "name": "Wrap-up talking points — ekstra konuşma başlıkları",
+      "explain": "Zaman kalırsa konuşulacak başlıklar: rate limiter ile çok sayıda kısaltma isteği gönderen kötü niyetli kullanıcıları IP adresi veya başka kurallarla süzmek. Web tier stateless olduğu için sunucu ekleyip çıkararak kolayca ölçeklemek. Veritabanını replication ve sharding ile ölçeklemek. Bir analytics çözümüyle kaç kişinin ve ne zaman tıkladığı gibi sorulara cevap vermek. Ve her büyük sistemin temeli olan availability, consistency ve reliability konularını Bölüm 1'e atıfla tartışmak.",
+      "key_points": [
+        "Rate limiter (Bölüm 4): kötüye kullanım koruması",
+        "Stateless web tier → yatay ölçekleme",
+        "DB replication + sharding",
+        "Analytics (302 ile uyumlu)",
+        "Availability, consistency, reliability"
+      ],
+      "analogy": "Maçın uzatma dakikaları: temel oyun bitti, ama son dakikalarda yaptığın akıllı hamleler skoru belirler.",
+      "visual": "Bitmiş mimari diyagramın etrafında beş rozet yuvası; oyuncu her rozeti (Rate limiter kalkanı, sunucu çoğaltma, DB parçalama, analytics grafiği, 3'lü güvenilirlik kalkanı) doğru bileşenin üstüne sürükler."
+    }
+  ],
+  "flows": [
+    {
+      "name": "Kısaltma akışı (write path, base 62)",
+      "steps": [
+        "İstemci POST api/v1/data/shorten ile {longUrl} gönderir.",
+        "Web sunucusu veritabanında bu longURL'in olup olmadığını kontrol eder.",
+        "Varsa: mevcut shortURL veritabanından alınır ve istemciye döndürülür.",
+        "Yoksa: unique ID generator yeni bir benzersiz ID (primary key) üretir.",
+        "ID, base 62 dönüşümüyle shortURL'e çevrilir (örn. 2009215674938 → zn9edcu).",
+        "Veritabanına id, shortURL, longURL içeren yeni satır yazılır ve shortURL döndürülür."
+      ]
+    },
+    {
+      "name": "Yönlendirme akışı (read path)",
+      "steps": [
+        "Kullanıcı kısa linke tıklar: GET https://tinyurl.com/zn9edcu.",
+        "Load balancer isteği web sunucularından birine iletir.",
+        "Web sunucusu shortURL'i cache'te arar; varsa longURL'i doğrudan döndürür.",
+        "Cache'te yoksa longURL veritabanından okunur; DB'de de yoksa kısa URL geçersizdir.",
+        "longURL kullanıcıya bir HTTP redirect (301 veya 302) ile döndürülür ve tarayıcı hedefe gider."
+      ]
+    },
+    {
+      "name": "Hash + collision resolution akışı",
+      "steps": [
+        "Girdi longURL hash fonksiyonundan (örn. CRC32) geçirilir.",
+        "Hash'in ilk 7 karakteri shortURL adayı olarak alınır.",
+        "Aday veritabanında var mı kontrol edilir (bloom filter bu kontrolü hızlandırabilir).",
+        "Varsa (collision): longURL'e önceden tanımlı bir string eklenir ve 1. adıma dönülür.",
+        "Yoksa: shortURL veritabanına kaydedilir ve akış biter."
+      ]
+    },
+    {
+      "name": "301 vs 302 tarayıcı davranışı",
+      "steps": [
+        "Tarayıcı kısa URL'i ilk kez ister; kısaltma servisi longURL ile redirect cevabı verir.",
+        "301 ise tarayıcı cevabı cache'ler; sonraki isteklerde kısaltma servisine uğramadan doğrudan hedef sunucuya gider.",
+        "302 ise sonraki her istek yine önce kısaltma servisine gelir, sonra hedefe yönlendirilir (tıklamalar ölçülebilir)."
+      ]
+    }
+  ],
+  "numbers": [
+    {
+      "label": "Günlük yeni kısa URL",
+      "value": "100 milyon / gün",
+      "note": "Tüm kapasite hesaplarının çıkış noktası."
+    },
+    {
+      "label": "Write QPS",
+      "value": "100 milyon / 24 / 3600 ≈ 1160",
+      "note": "Kısaltma uç noktasının ve ID üreticisinin taşıması gereken yük."
+    },
+    {
+      "label": "Okuma:yazma oranı",
+      "value": "10:1",
+      "note": "Sistemin okuma ağırlıklı olduğunu gösterir; cache kararını doğurur."
+    },
+    {
+      "label": "Read QPS",
+      "value": "1160 × 10 = 11.600",
+      "note": "Yönlendirme hattının (LB, web, cache) hedef kapasitesi."
+    },
+    {
+      "label": "10 yıllık kayıt sayısı",
+      "value": "100 milyon × 365 × 10 = 365 milyar",
+      "note": "hashValue uzunluğunu belirleyen sayı."
+    },
+    {
+      "label": "Ortalama URL uzunluğu",
+      "value": "100 byte",
+      "note": "Depolama tahmini için varsayım."
+    },
+    {
+      "label": "10 yıllık depolama (bölümün verdiği değer)",
+      "value": "365 TB",
+      "note": "Bölüm bu değeri 365 milyar × 100 byte × 10 yıl formülüyle verir. Dikkat: 365 milyar zaten 10 yıllık kayıt sayısı olduğundan, kayıt × 100 byte çarpımı tek başına 36,5 TB eder; mülakatta formülü açıkça söyleyip varsayımı mülakatçıyla netleştir."
+    },
+    {
+      "label": "Karakter seti büyüklüğü",
+      "value": "10 + 26 + 26 = 62",
+      "note": "Base 62'nin tabanı."
+    },
+    {
+      "label": "62^n tablosu",
+      "value": "n=1: 62; n=2: 3.844; n=3: 238.328; n=4: 14.776.336; n=5: 916.132.832; n=6: 56.800.235.584; n=7: 3.521.614.606.208 (~3,5 trilyon)",
+      "note": "62^n ≥ 365 milyar olan en küçük n = 7."
+    },
+    {
+      "label": "hashValue uzunluğu",
+      "value": "7 karakter",
+      "note": "10 yıllık 365 milyar URL'i karşılayan en kısa uzunluk."
+    },
+    {
+      "label": "Hash çıktı uzunlukları (Systems_design URL'i)",
+      "value": "CRC32: 5cb54054 (8 hex); MD5: 5a62509a84df9ee03fe1230b9df8b84e (32 hex); SHA-1: 0eeae7916c06853901d9ccbefbfcaf4de57ed85b (40 hex)",
+      "note": "En kısası bile 7 karakterden uzun → kırpma ve collision çözümü gerekir."
+    },
+    {
+      "label": "Base 62 örnek 1",
+      "value": "11157 = 2×62² + 55×62¹ + 59×62⁰ → [2,55,59] → 2TX",
+      "note": "Dönüşüm algoritmasının el ile doğrulanabilir örneği."
+    },
+    {
+      "label": "Base 62 örnek 2",
+      "value": "2009215674938 → zn9edcu",
+      "note": "Kısaltma akışındaki somut örnek (Table 8-4)."
+    }
+  ],
+  "tradeoffs": [
+    {
+      "topic": "Yönlendirme kodu: 301 mi 302 mi?",
+      "options": [
+        {
+          "name": "301 Permanent redirect",
+          "pros": [
+            "Tarayıcı cevabı cache'ler",
+            "Aynı URL için yalnızca ilk istek servise gelir → sunucu yükü düşer"
+          ],
+          "cons": [
+            "Sonraki tıklamalar servise uğramaz → tıklama ve kaynak takibi zorlaşır"
+          ]
+        },
+        {
+          "name": "302 Temporary redirect",
+          "pros": [
+            "Her tıklama servisten geçer → tıklama oranı ve kaynağı kolayca izlenir (analytics)"
+          ],
+          "cons": [
+            "Her istek servise geldiği için yük daha yüksek"
+          ]
+        }
+      ],
+      "verdict": "Öncelik sunucu yükünü azaltmaksa 301; analytics önemliyse 302."
+    },
+    {
+      "topic": "Kısa kod üretimi: hash + collision resolution mı, base 62 mi?",
+      "options": [
+        {
+          "name": "Hash + collision resolution",
+          "pros": [
+            "Sabit uzunlukta kısa URL",
+            "Unique ID generator gerekmez",
+            "Sıradaki kısa URL tahmin edilemez"
+          ],
+          "cons": [
+            "Collision mümkün, çözülmeli",
+            "Her istekte DB'de var mı kontrolü pahalı (bloom filter ile hafifletilir)"
+          ]
+        },
+        {
+          "name": "Base 62 conversion",
+          "pros": [
+            "ID benzersiz olduğu için collision imkânsız",
+            "Akış basit"
+          ],
+          "cons": [
+            "Uzunluk sabit değil, ID ile büyür",
+            "Unique ID generator'a bağımlı",
+            "ID 1'er artıyorsa sıradaki kısa URL tahmin edilebilir → güvenlik endişesi"
+          ]
+        }
+      ],
+      "verdict": "Bölümdeki tasarım base 62'yi seçer; çakışma derdi yoktur ama dağıtık ID üreticisi şarttır. Sabit uzunluk ve tahmin edilemezlik kritikse hash + collision resolution düşünülür."
+    },
+    {
+      "topic": "Eşlemeyi nerede saklamalı?",
+      "options": [
+        {
+          "name": "Bellekte hash table",
+          "pros": [
+            "Çok hızlı, sezgisel başlangıç"
+          ],
+          "cons": [
+            "Bellek sınırlı ve pahalı; 365 milyar kayıt için uygun değil"
+          ]
+        },
+        {
+          "name": "Relational database + önünde cache",
+          "pros": [
+            "Kalıcı, büyük veri için uygun",
+            "Cache sayesinde okuma ağırlıklı trafikte hızlı"
+          ],
+          "cons": [
+            "Cache miss'te DB gecikmesi",
+            "Ölçek için replication/sharding gerekir"
+          ]
+        }
+      ],
+      "verdict": "Gerçek sistemde ilişkisel veritabanı + okuma için cache."
+    }
+  ],
+  "simulation": {
+    "title": "ZıpLink Kontrol Odası: Kısalt, Yönlendir, Ayakta Kal",
+    "goal": "3 dakikalık (180 tick) oturumda: (a) gelen tüm kısaltma isteklerine benzersiz bir kısa kodla cevap ver; hiçbir kısa kod iki farklı uzun URL'i göstermesin (çakışmalar çözülmeden kayıt yapılmasın), (b) yönlendirme isteklerinin p95 gecikmesini 50 ms altında tut, (c) sunucu CPU'su %100'e hiç ulaşmasın, (d) 'Analytics görevi' aktifken tıklama sayacı gerçek tıklamaların en az %95'ini yakalasın. 4 koşulun hepsi = 3 yıldız; 3 koşul = 2 yıldız; 2 koşul = 1 yıldız.",
+    "mechanic": "2D canvas'ta soldan sağa bir hat: Kullanıcılar (tarayıcı ikonları) → Load Balancer → Web sunucuları (1-6 adet) → Cache → Veritabanı; ayrıca web sunucularının yanında bir 'ID Generator' kutusu. İki tür parçacık akar: mavi POST paketleri (kısaltma) ve turuncu GET paketleri (yönlendirme, POST'un 10 katı oranında). Oyuncu kontrolleri: (1) 'Kod üretim modu' anahtarı: Hash+Collision / Base 62. (2) 'Bloom filter' toggle (yalnızca Hash modunda anlamlı). (3) 'Redirect tipi' anahtarı: 301 / 302. (4) 'Cache boyutu' slider'ı. (5) 'Web sunucusu ekle/çıkar' butonları. (6) 'ID stratejisi': ardışık artan / dağıtık benzersiz (Bölüm 7). Her tick'te: POST paketleri bir web sunucusuna düşer; Base 62 modunda ID Generator'dan ID çekilip base 62 kodu üretilir ve paket kodu taşıyarak DB'ye yazılır (önce 'longURL zaten var mı?' kontrolü, varsa eski kod döner). Hash modunda longURL'in hash'inin ilk 7 karakteri alınır; DB kontrolünde çakışma olursa paket kırmızı yanıp ek string ile tekrar döngüye girer ve her DB kontrolü gecikme ekler (bloom filter açıksa kontrol maliyeti düşer). GET paketleri cache'e bakar: hit → yeşil hızlı dönüş; miss → DB'ye iner, cache'e kopya bırakır. 301 modunda her tarayıcı bir URL için ilk cevaptan sonra küçük 'cache' rozeti kazanır ve aynı URL'e sonraki tıklamalar servisi atlayıp doğrudan hedefe uçar (sunucu yükü düşer, analytics sayacı artmaz). 302'de tüm tıklamalar servisten geçer. Rastgele olaylar: 'Viral link' (tek bir kısa koda tıklama fırtınası), 'Bot saldırısı' (tek IP'den POST yağmuru; wrap-up'a atıf olarak oyuncu 'Rate limiter' kalkanını açabilir), 'Analytics görevi' (pazarlama ekibi tıklama raporu ister). Başarısızlık: sunucu CPU çubuğu %100'e değince sunucu kırmızı yanar ve paketler düşer; collision çözülmeden kaydedilmeye çalışılırsa (oyuncu bir 'kontrolü atla' hilesi açarsa) iki farklı uzun URL aynı kodu alır ve büyük kırmızı 'YANLIŞ YÖNLENDİRME' uyarısı çıkar. 'ID stratejisi = ardışık' iken arada bir 'tahminci' karakter sıradaki kodu tahmin edip güvenlik puanı düşürür. Skor: başarılı istek sayısı × gecikme çarpanı − düşen istekler − güvenlik cezaları.",
+    "params": "tick = 1 sn (oyun içi 1 tick ≈ ölçeklenmiş saniye); POST oranı varsayılan 12 paket/tick (1160 QPS'nin 1/100 ölçeği), GET oranı = 10 × POST; web sunucusu kapasitesi 40 paket/tick; cache gecikmesi 2 ms, DB gecikmesi 20 ms, DB 'var mı?' kontrolü 15 ms, bloom filter kontrolü 1 ms; cache boyutu varsayılan 200 kayıt (LRU); hash modunda kod uzayı oyun içinde bilerek küçültülmüş (ör. 62^3) olsun ki collision gözlenebilsin; viral link olayı 20 tick boyunca tek koda GET oranının %60'ı; bot saldırısı 15 tick boyunca +100 POST/tick; rate limiter eşiği IP başına 5 POST/tick.",
+    "logic": "ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ' (0-9→0..9, a-z→10..35, A-Z→36..61). function toBase62(n){ if(n==0) return '0'; s=''; while(n>0){ s = ALPHABET[n%62] + s; n = floor(n/62);} return s } (BigInt kullan; doğrulama: 11157→'2TX', 2009215674938→'zn9edcu'). SHORTEN_BASE62(longURL): if db.byLong.has(longURL) return db.byLong.get(longURL).short; id = idGen.next(); short = toBase62(id); db.insert({id, short, longURL}); return short. SHORTEN_HASH(longURL): candidate = longURL; loop { code = hex(hash(candidate)).slice(0,7); exists = bloomOn ? (bloom.mightContain(code) && db.has(code)) : db.has(code); if(!exists){ db.insert(code,longURL); bloom.add(code); break } candidate = candidate + PREDEFINED_STRING; collisions++ }. Not: bloom 'yok' derse DB'ye gitmeye gerek yok; 'var' derse DB ile doğrula (false positive olabilir). REDIRECT(short, browser): if mode==301 && browser.cache.has(short) → doğrudan hedefe git, servis yükü 0, analytics++ YAPMA. else: server.load++; long = cache.get(short) ?? db.get(short); if(!long) return 404 'geçersiz shortURL'; if(cache miss) cache.put(short,long); if(mode==301) browser.cache.put(short,long); analytics.clicks++; return redirect(mode, long). hashValue uzunluk kuralı: n = en küçük tam sayı öyle ki 62^n ≥ toplamKayıt (gerçek ölçekte 365e9 → 7).",
+    "teaches": [
+      "base62-conversion",
+      "hash-collision-resolution",
+      "bloom-filter",
+      "hash-vs-base62",
+      "redirect-301-302",
+      "redirect-flow-cache",
+      "shortening-flow",
+      "unique-id-generator-link",
+      "url-wrapup"
+    ],
+    "three_d": "İsteğe bağlı: Kısa kodları bir 3D 'kod galaksisi' olarak göster; 62^7 uzay bir küre bulutu, her yeni kod bir yıldız olarak yanar. Base 62 modunda yıldızlar spiral şekilde sırayla yanar (tahmin edilebilirliği görsel olarak hissettirir), hash modunda rastgele noktalarda yanar ve çakışmada iki yıldız çarpışıp kıvılcım çıkarır."
+  },
+  "mini_interactions": [
+    {
+      "concept": "base62-conversion",
+      "type": "step-animation + calculator",
+      "spec": "Oyuncu bir onluk sayı girer (varsayılan 11157). Her adımda sayı 62'ye bölünür, kalan ve karşılığı gösterilir: 11157 ÷ 62 = 179 kalan 59 → 'X'; 179 ÷ 62 = 2 kalan 55 → 'T'; 2 ÷ 62 = 0 kalan 2 → '2'; sonuç alttan üste '2TX'. İkinci tur: oyuncudan 2009215674938 için sonucu tahmin etmesi istenir; doğru cevap 'zn9edcu'. Alfabe: 0-9 (0-9), a-z (10-35), A-Z (36-61). Ters yön modu: 'zn9edcu' girilince 2009215674938 elde edilir."
+    },
+    {
+      "concept": "hash-value-length",
+      "type": "slider",
+      "spec": "n slider'ı 1-8 arası. Her değerde 62^n gösterilir: 1→62, 2→3.844, 3→238.328, 4→14.776.336, 5→916.132.832, 6→56.800.235.584, 7→3.521.614.606.208. Hedef çizgisi 365.000.000.000. Oyuncu kilidi açan en küçük n'yi seçmeli; doğru cevap n=7. n=6 seçilirse 'yetersiz: 56,8 milyar < 365 milyar' uyarısı."
+    },
+    {
+      "concept": "redirect-301-302",
+      "type": "toggle",
+      "spec": "Aynı kısa linke 10 tıklama simüle edilir. 301 seçiliyken: servis sayacı 1, analytics sayacı 1, tarayıcıda cache rozeti. 302 seçiliyken: servis sayacı 10, analytics sayacı 10. Ardından iki senaryo kartı gelir ve oyuncu doğru kodu seçer: 'Sunucu maliyetini düşürmek istiyoruz' → 301; 'Pazarlama hangi kaynaktan kaç tıklama geldiğini görmek istiyor' → 302."
+    },
+    {
+      "concept": "hash-vs-base62",
+      "type": "sort-into-buckets",
+      "spec": "8 özellik kartını iki kovaya (Hash + collision resolution / Base 62 conversion) ayır. Doğru eşleme: 'Sabit kısa URL uzunluğu' → Hash; 'Uzunluk ID ile artar' → Base62; 'Unique ID generator gerekmez' → Hash; 'Unique ID generator'a bağımlı' → Base62; 'Collision mümkün, çözülmeli' → Hash; 'Collision imkânsız' → Base62; 'Sıradaki kısa URL tahmin edilemez' → Hash; 'Sıradaki kısa URL tahmin edilebilir (güvenlik endişesi)' → Base62."
+    },
+    {
+      "concept": "shortening-flow",
+      "type": "drag-order",
+      "spec": "Karışık verilen adımları sırala. Doğru sıra: 1) longURL girdi olarak gelir; 2) longURL DB'de var mı kontrol edilir; 3) varsa mevcut shortURL döndürülür (dal); 4) yoksa unique ID generator yeni ID üretir; 5) ID base 62 ile shortURL'e çevrilir; 6) id, shortURL, longURL DB'ye yeni satır olarak yazılır."
+    },
+    {
+      "concept": "redirect-flow-cache",
+      "type": "drag-order",
+      "spec": "Yönlendirme adımlarını sırala. Doğru sıra: 1) Kullanıcı kısa linke tıklar; 2) Load balancer isteği web sunucusuna iletir; 3) shortURL cache'teyse longURL hemen döner; 4) cache'te yoksa DB'den okunur (DB'de de yoksa geçersiz shortURL); 5) longURL kullanıcıya döndürülür."
+    }
+  ],
+  "quiz": [
+    {
+      "q": "Mülakatçı günde 100 milyon yeni kısa URL üretileceğini söylüyor. Saniyedeki yazma isteği (write QPS) yaklaşık kaçtır?",
+      "options": [
+        "116",
+        "11.600",
+        "1160",
+        "100.000"
+      ],
+      "answer": 2,
+      "explain": "100.000.000 / (24 × 3600) ≈ 1160. 11.600 cazip bir yanlıştır çünkü o, 10:1 oranıyla hesaplanan okuma QPS'idir."
+    },
+    {
+      "q": "Okuma/yazma oranı 10:1 ve write QPS ≈ 1160 ise yönlendirme hattının karşılaması gereken read QPS kaçtır?",
+      "options": [
+        "11.600",
+        "1160",
+        "116.000",
+        "3.480"
+      ],
+      "answer": 0,
+      "explain": "1160 × 10 = 11.600. 116.000 sıfır kaydırma hatasıdır; 1160 ise yazma QPS'i ile okumayı karıştırmaktır."
+    },
+    {
+      "q": "Sistem 10 yılda 365 milyar URL saklamalı ve karakter seti [0-9, a-z, A-Z]. hashValue en az kaç karakter olmalı?",
+      "options": [
+        "6",
+        "8",
+        "5",
+        "7"
+      ],
+      "answer": 3,
+      "explain": "62^6 ≈ 56,8 milyar < 365 milyar, 62^7 ≈ 3,5 trilyon ≥ 365 milyar; en küçük yeterli n = 7. 6 cazip görünür çünkü 'milyar' mertebesindedir ama 365 milyarın altında kalır."
+    },
+    {
+      "q": "Bölümdeki alfabe sırasıyla (0-9, a-z, A-Z) 11157 sayısının base 62 karşılığı nedir?",
+      "options": [
+        "2tx",
+        "2TX",
+        "XT2",
+        "2T9"
+      ],
+      "answer": 1,
+      "explain": "11157 = 2×62² + 55×62¹ + 59×62⁰; 55 → 'T', 59 → 'X', yani '2TX'. '2tx' cazip ama küçük harfler 10-35 aralığındadır; 55 ve 59 büyük harf aralığındadır (36-61). Kalanlar sondan başa okunduğu için 'XT2' de yanlıştır."
+    },
+    {
+      "q": "ZıpLink'in pazarlama ekibi her kısa linkin kaç kez ve hangi kaynaktan tıklandığını görmek istiyor. Hangi yönlendirme kodunu seçersin?",
+      "options": [
+        "301, çünkü tarayıcı cache'i analytics'i hızlandırır",
+        "302, çünkü her tıklama önce servise uğrar ve izlenebilir",
+        "301, çünkü sunucu yükü daha az olur",
+        "Hangisi seçilirse seçilsin tıklama takibi aynıdır"
+      ],
+      "answer": 1,
+      "explain": "302'de her istek kısaltma servisinden geçtiği için tıklama oranı ve kaynağı kolayca ölçülür. 301 sunucu yükünü azaltır ama tarayıcı cevabı cache'lediği için sonraki tıklamalar servise hiç gelmez."
+    },
+    {
+      "q": "301 redirect kullanıldığında aynı kullanıcı aynı kısa linke 5 kez tıklarsa kısaltma servisine kaç istek ulaşır (tarayıcı cache'i temizlenmediyse)?",
+      "options": [
+        "5",
+        "0",
+        "1",
+        "10"
+      ],
+      "answer": 2,
+      "explain": "301 kalıcı yönlendirme olduğu için tarayıcı ilk cevabı cache'ler; yalnızca ilk istek servise gelir, sonrakiler doğrudan hedefe gider. 5, 302 davranışıdır."
+    },
+    {
+      "q": "Hash + collision resolution yaklaşımında CRC32 çıktısının ilk 7 karakterini aldın ve bu kod veritabanında zaten başka bir URL'e ait. Bölümün önerdiği çözüm nedir?",
+      "options": [
+        "longURL'e önceden tanımlı bir string ekleyip tekrar hash'lemek ve çakışma bitene kadar tekrarlamak",
+        "MD5'e geçip ilk 7 karakteri almak",
+        "Kodu 8 karaktere uzatmak",
+        "Eski kaydı silip yenisini yazmak"
+      ],
+      "answer": 0,
+      "explain": "Bölüm, çakışma kalmayana kadar longURL'e önceden belirlenmiş bir string ekleyip yeniden hash'lemeyi önerir. MD5'e geçmek de 7 karaktere kırpıldığında aynı çakışma riskini taşır; silme ise gereksinimlere aykırıdır."
+    },
+    {
+      "q": "Hash + collision resolution'da her istekte 'bu kod DB'de var mı?' sorgusu pahalı. Bölüm hangi tekniği öneriyor?",
+      "options": [
+        "Consistent hashing",
+        "Bloom filter",
+        "Read replica",
+        "Message queue"
+      ],
+      "answer": 1,
+      "explain": "Bloom filter, bir elemanın kümede olup olmadığını az bellekle test eden olasılıksal bir yapıdır ve DB sorgularını azaltır. Read replica okumayı dağıtır ama her kontrol yine DB sorgusudur."
+    },
+    {
+      "q": "Base 62 yaklaşımının hash + collision resolution'a göre bir DEZAVANTAJI hangisidir?",
+      "options": [
+        "Collision mümkündür",
+        "Kısa URL uzunluğu sabittir",
+        "ID 1'er artıyorsa sıradaki kısa URL tahmin edilebilir",
+        "Unique ID generator gerektirmez"
+      ],
+      "answer": 2,
+      "explain": "Base 62'de ID'ler ardışık artıyorsa bir sonraki kısa URL kolayca tahmin edilir; bu bir güvenlik endişesidir. Collision ve sabit uzunluk hash yaklaşımının özellikleridir; base 62 ID generator'a bağımlıdır."
+    },
+    {
+      "q": "Base 62 kısaltma akışında daha önce kısaltılmış bir longURL tekrar gelirse ne olur?",
+      "options": [
+        "Yeni ID üretilip yeni kısa URL döndürülür",
+        "İstek hata ile reddedilir",
+        "Cache temizlenir ve yeniden hesaplanır",
+        "Veritabanındaki mevcut shortURL bulunup döndürülür"
+      ],
+      "answer": 3,
+      "explain": "Akışın ikinci adımı longURL'in DB'de olup olmadığını kontrol eder; varsa daha önce üretilen shortURL döndürülür. Yeni ID üretmek gereksiz yinelenen kayıt yaratırdı."
+    },
+    {
+      "q": "Yönlendirme sırasında shortURL ne cache'te ne de veritabanında bulunuyor. En olası açıklama nedir?",
+      "options": [
+        "Kullanıcı geçersiz bir kısa URL girmiştir",
+        "Cache dolmuştur, sunucu yeniden başlatılmalıdır",
+        "301 cache'i bozulmuştur",
+        "ID generator çökmüştür"
+      ],
+      "answer": 0,
+      "explain": "Bölüme göre kayıt veritabanında da yoksa kullanıcı büyük olasılıkla geçersiz bir shortURL girmiştir. Cache dolması miss'e yol açar ama DB'de kayıt yine bulunurdu."
+    },
+    {
+      "q": "Wrap-up'ta 'Web tier'ı nasıl ölçeklersin?' sorusuna bölümün cevabı hangisidir?",
+      "options": [
+        "Web sunucularına sticky session ekleyerek",
+        "Web tier stateless olduğu için sunucu ekleyip çıkararak",
+        "Tek güçlü sunucuya dikey ölçekleyerek",
+        "Her web sunucusuna ayrı veritabanı vererek"
+      ],
+      "answer": 1,
+      "explain": "Web katmanı stateless olduğundan sunucu eklemek/çıkarmak kolaydır. Sticky session state'i sunucuya bağlar ve yatay ölçeklemeyi zorlaştırır (Bölüm 1)."
+    }
+  ],
+  "interview_tips": [
+    "Önce soru sor: trafik hacmi, kısa URL uzunluğu, izin verilen karakterler, silme/güncelleme olup olmadığı. Bunlar hashValue uzunluğunu ve şemayı doğrudan belirler.",
+    "Kaba hesapları (1160 write QPS, 11.600 read QPS, 365 milyar kayıt, depolama) mülakatçıyla birlikte yüksek sesle yürüt; aynı varsayımlarda anlaşın. Formülü açıkça söylemek, çarpım hatalarını da erkenden yakalatır.",
+    "API'yi iki endpoint ile net tanımla: POST api/v1/data/shorten ve GET api/v1/shortUrl.",
+    "301 vs 302 tartışmasını mutlaka aç: yük azaltma mı, analytics mi? Seçimini önceliğe bağla.",
+    "hashValue uzunluğunu 62^n ≥ 365 milyar kuralıyla türet; ezberden '7' deme.",
+    "İki hash yaklaşımını (hash + collision resolution, base 62) dört eksende karşılaştır ve seçimini gerekçelendir; base 62'nin tahmin edilebilirlik riskinden bahset.",
+    "Base 62 seçtiysen distributed unique ID generator'a (Bölüm 7) atıf yap; bu bileşen olmadan tasarım eksik kalır.",
+    "Okuma ağırlıklı trafik nedeniyle cache'i yönlendirme hattına koy; cache miss ve geçersiz kısa URL durumlarını anlat.",
+    "Wrap-up: rate limiter, stateless web tier ölçekleme, DB replication ve sharding, analytics, availability/consistency/reliability.",
+    "Tuzak: tüm eşlemeyi bellekteki hash table'da bırakmak; gerçek dünyada bellek sınırlı ve pahalıdır, ilişkisel DB + cache kullan."
+  ],
+  "glossary": [
+    {
+      "term": "URL shortener",
+      "tr": "Uzun bir URL'e kısa bir takma ad üreten ve bu takma ad tıklandığında orijinal adrese yönlendiren servis."
+    },
+    {
+      "term": "301 redirect",
+      "tr": "Kalıcı yönlendirme; tarayıcı cevabı cache'ler, sonraki istekler servise gelmez."
+    },
+    {
+      "term": "302 redirect",
+      "tr": "Geçici yönlendirme; her istek önce servise gelir, sonra hedefe gider."
+    },
+    {
+      "term": "hashValue",
+      "tr": "Kısa URL'in alan adından sonraki kod kısmı (örn. zn9edcu)."
+    },
+    {
+      "term": "Hash collision",
+      "tr": "Farklı girdilerin aynı hash/kod değerini üretmesi."
+    },
+    {
+      "term": "Collision resolution",
+      "tr": "Çakışma olduğunda girdiye ön tanımlı bir string ekleyip tekrar hash'leyerek benzersiz kod bulma."
+    },
+    {
+      "term": "CRC32 / MD5 / SHA-1",
+      "tr": "Yaygın hash fonksiyonları; çıktıları sırasıyla 8, 32, 40 hex karakterdir."
+    },
+    {
+      "term": "Bloom filter",
+      "tr": "Bir elemanın kümede olup olmadığını az bellekle test eden olasılıksal veri yapısı."
+    },
+    {
+      "term": "Base 62 conversion",
+      "tr": "Bir sayıyı 0-9, a-z, A-Z karakterlerinden oluşan 62'lik tabanda yazma."
+    },
+    {
+      "term": "Unique ID generator",
+      "tr": "Dağıtık sistemde global olarak benzersiz ID üreten bileşen (Bölüm 7)."
+    },
+    {
+      "term": "Primary key",
+      "tr": "Tablodaki her satırı benzersiz tanımlayan kolon; burada unique ID generator'ın ürettiği id."
+    },
+    {
+      "term": "Read/write ratio",
+      "tr": "Okuma isteklerinin yazma isteklerine oranı; burada 10:1."
+    },
+    {
+      "term": "Cache hit / miss",
+      "tr": "İstenen verinin cache'te bulunması / bulunmaması."
+    },
+    {
+      "term": "Rate limiter",
+      "tr": "Belirli bir kaynaktan gelen istek sayısını sınırlayan bileşen (Bölüm 4)."
+    },
+    {
+      "term": "Stateless web tier",
+      "tr": "Oturum durumu tutmayan, bu yüzden kolayca yatay ölçeklenen web katmanı."
+    },
+    {
+      "term": "REST API",
+      "tr": "HTTP fiilleri (GET, POST vb.) ve kaynak yolları ile tasarlanan API tarzı."
+    }
+  ]
+}

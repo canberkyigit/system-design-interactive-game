@@ -1,0 +1,437 @@
+{
+  "id": 7,
+  "title_en": "Design A Unique ID Generator In Distributed Systems",
+  "title_tr": "Kar Tanesi Fabrikası: Eşsiz ID Üretimi",
+  "tagline": "Bu level'ın sonunda dağıtık bir sistemde saniyede on binlerce benzersiz, sayısal, 64-bit'e sığan ve zamana göre sıralanabilen ID üretecek bir generator tasarlayıp alternatiflerini artı-eksileriyle karşılaştırabileceksin.",
+  "story": "Mimar, acil görev! Mesajlaşma uygulaması 'Kuşlama' patladı: her saniye binlerce mesaj, gönderi ve yorum doğuyor ve her birine bir kimlik lazım. Eski tek veritabanındaki auto_increment sayacı artık dünyanın dört bir yanındaki veri merkezlerine yetişemiyor. Senden, hiçbir merkezi kuyruğa takılmadan, iki makinenin asla aynı numarayı vermediği ve akşam üretilen ID'nin sabahkinden büyük olduğu bir 'kar tanesi fabrikası' kurman bekleniyor.",
+  "builds_on": [
+    "ch01 multi-datacenter & horizontal scaling: ID üretimini birden çok veri merkezine ve makineye yaymak, datacenter ID ve machine ID alanlarının varlık sebebi.",
+    "ch01 single-point-of-failure: Ticket server yaklaşımının temel zayıflığı tek noktadan arıza; SPOF fikri ch01'den.",
+    "ch01 db-replication & sharding: Veriler birden çok veritabanına dağılınca tek bir auto_increment sayacı yetmez; multi-master replikasyon bu bağlamın uzantısı.",
+    "ch02 power-of-two: 2^41, 2^12, 2^5 gibi bit hesapları ve kapasite tahmini (10.000 ID/s) back-of-the-envelope becerisi gerektirir.",
+    "ch03 framework (4 adım): Bölüm açıkça Step 1–4 yapısını izliyor; özellikle Step 1'deki netleştirme soruları örnek bir diyalogla gösteriliyor."
+  ],
+  "concepts": [
+    {
+      "id": "unique-id-problem",
+      "name": "Distributed unique ID — dağıtık sistemde eşsiz kimlik problemi",
+      "explain": "Tek bir veritabanında kayıtlara kimlik vermek kolaydır: primary key'e auto_increment özelliği verirsin, her yeni satır bir sonraki sayıyı alır. Dağıtık ortamda bu yaklaşım çöker, çünkü tek bir veritabanı sunucusu yükü taşıyacak kadar büyük değildir ve birden çok veritabanı arasında minimum gecikmeyle çakışmasız ID üretmek zordur. Bu bölümün sorusu tam olarak budur: birçok makinenin aynı anda, birbirine danışmadan ve çakışmadan ID üretmesini nasıl sağlarız? Örnek ID'ler 1227238262110117894 gibi 19 haneli büyük sayılardır; yani hedef, 64-bit'e sığan büyük tamsayılardır.",
+      "key_points": [
+        "auto_increment tek veritabanında iyi çalışır",
+        "Dağıtık ortamda: tek DB sunucusu yetmez",
+        "Çok DB arasında düşük gecikmeyle eşsiz ID üretmek zor",
+        "Hedef ID'ler büyük sayısal değerler (örn. 1227238262110117894)"
+      ],
+      "analogy": "Tek kasası olan bir fırında sıra numarası vermek kolay; ama şehrin her yerindeki 100 şubenin aynı anda, birbirine telefon etmeden, hiç çakışmayan ve saate göre sıralanan numaralar vermesi gerekiyorsa yeni bir sistem lazım.",
+      "visual": "Ortada tek bir veritabanı ve önünde ID bekleyen uzun bir istek kuyruğu; sayaç 1, 2, 3 diye artar. Trafik slider'ı yükseldikçe kuyruk ekran dışına taşar, sunucu kırmızıya döner. Ardından birden çok DB eklenir ve hepsi aynı anda '1' üretip çakışma şimşekleri belirir."
+    },
+    {
+      "id": "id-requirements",
+      "name": "Requirements via clarification — netleştirme soruları ve gereksinimler",
+      "explain": "Her sistem tasarımı mülakatında ilk adım netleştirme sorularıdır ve bu bölüm bunu örnek bir aday–mülakatçı diyaloğuyla gösterir. Aday ID'lerin özelliklerini sorar: eşsiz ve sıralanabilir olmalı. Her kayıtta 1 artıyor mu diye sorar: hayır, ID zamana göre artar ama illa 1'er değil; aynı gün akşam üretilen ID sabahkinden büyüktür. Sadece sayısal mı: evet. Uzunluk: 64-bit'e sığmalı. Ölçek: saniyede 10.000 ID üretebilmeli. Bu cevaplardan net gereksinim listesi çıkar: eşsiz, yalnızca sayısal, 64-bit'e sığan, tarihe göre sıralı ve saniyede 10.000'den fazla ID üretebilen bir sistem.",
+      "key_points": [
+        "Eşsiz (unique)",
+        "Sadece sayısal (numerical)",
+        "64-bit'e sığmalı",
+        "Tarihe göre sıralı (akşamki ID > sabahki ID)",
+        "Saniyede 10.000+ ID",
+        "1'er artmak zorunda değil — zamanla artması yeterli"
+      ],
+      "analogy": "Terziye 'bana bir takım dik' demek yerine beden, renk, kumaş ve teslim tarihini sormak: belirsizlik giderilmeden kesilen kumaş geri dönmez.",
+      "visual": "Bir sohbet balonu animasyonu: aday soruları sorar, her mülakatçı yanıtı geldiğinde sağdaki 'Gereksinim Kartı'na bir rozet yapışır (Unique, Numeric, 64-bit, Time-ordered, 10K/s). Bu rozetler level boyunca her yaklaşımı test eden 'kapılar' olarak kullanılır."
+    },
+    {
+      "id": "multi-master-replication",
+      "name": "Multi-master replication — k adımlı auto_increment",
+      "explain": "İlk aday yaklaşım, veritabanlarının auto_increment özelliğini kullanır ama bir sonraki ID'yi 1 yerine k kadar artırır; k, kullanılan veritabanı sunucusu sayısıdır. İki MySQL sunucusu varsa biri 1, 3, 5… diğeri 2, 4, 6… üretir; yani her sunucuda bir sonraki ID, aynı sunucudaki önceki ID'nin 2 fazlasıdır. ID üretimi veritabanı sayısıyla ölçeklendiği için bazı ölçeklenebilirlik sorunlarını çözer. Ama ciddi eksileri vardır: birden çok veri merkezine ölçeklemek zordur, farklı sunuculardaki ID'ler zamanla birlikte artmaz ve bir sunucu eklenip çıkarıldığında k değiştiği için iyi ölçeklenmez.",
+      "key_points": [
+        "Her sunucu: sonraki ID = önceki ID + k (k = DB sunucu sayısı)",
+        "k=2: sunucu A → 1,3,5…; sunucu B → 2,4,6…",
+        "Artı: ID üretimi DB sayısıyla ölçeklenir",
+        "Eksi: çoklu veri merkezine ölçeklemek zor",
+        "Eksi: sunucular arası ID'ler zamanla artmaz",
+        "Eksi: sunucu ekle/çıkar durumunda iyi ölçeklenmez"
+      ],
+      "analogy": "İki gişeli bir sinema: biri tek, diğeri çift numaralı bilet basar. İş görür, ama bir gişe yavaşsa numaralar saat sırasını yansıtmaz; üçüncü gişe açılınca tüm numaralandırma kuralını değiştirmen gerekir.",
+      "visual": "İki DB silindiri; birinden 1, 3, 5, diğerinden 2, 4, 6 numaralı kartlar web sunucularına uçar. Kartların üzerinde üretim saati var; zaman çizgisine dizildiklerinde numara sırası ile saat sırası çapraz çizgilerle karışır. '+DB ekle' butonu k'yı 3 yapar ve mevcut dizilerin yeniden düzenlenmesi gerektiğini gösteren uyarı çıkar."
+    },
+    {
+      "id": "uuid",
+      "name": "UUID — Universally unique identifier",
+      "explain": "UUID, bilgisayar sistemlerinde bilgiyi tanımlamak için kullanılan 128-bit'lik bir sayıdır ve çakışma olasılığı son derece düşüktür; Wikipedia'daki tahmine göre yaklaşık 100 yıl boyunca her saniye 1 milyar UUID üretilse ancak tek bir çakışma olasılığı %50'ye ulaşır. Örnek: 09c93e62-50b4-468d-bf8a-c07e1040bfb2. UUID'ler sunucular arası koordinasyon olmadan bağımsız üretilebilir; bu tasarımda her web sunucusunun kendi ID üreticisi vardır. Artıları: üretmek basittir, koordinasyon gerekmediği için senkronizasyon sorunu yoktur ve her web sunucusu kendi tükettiği ID'leri ürettiği için sistem web sunucularıyla birlikte kolayca ölçeklenir. Eksileri ise bizim gereksinimlerimize çarpar: 128 bit uzunluğundadır ama 64 bit istiyoruz, zamanla artmaz ve sayısal olmayan karakterler içerebilir.",
+      "key_points": [
+        "128-bit; çakışma olasılığı çok düşük",
+        "Her web sunucusunda bağımsız ID generator",
+        "Artı: basit, koordinasyon yok, senkronizasyon derdi yok",
+        "Artı: web sunucularıyla birlikte kolay ölçeklenir",
+        "Eksi: 128 bit > 64 bit gereksinimi",
+        "Eksi: zamanla artmaz",
+        "Eksi: sayısal olmayabilir"
+      ],
+      "analogy": "Herkesin kendi zarlarını atarak 32 haneli rastgele bir kod üretmesi gibi: aynı kodu iki kişinin tutturması neredeyse imkânsız, ama kodlar ne kısa, ne sayısal, ne de zamana göre sıralı.",
+      "visual": "Dört web sunucusu kutusu, her birinin altında kesikli çerçeveli 'ID gen' modülü. Her biri bağımsız olarak harf-rakam karışık UUID'ler fırlatır. Bu UUID'ler 64 hücreli bir 'ID yuvasına' sokulmaya çalışılınca taşar (128 > 64); sıralı bir zaman çizgisine konunca rastgele dağılır; sayısal filtreden geçerken harfler takılır."
+    },
+    {
+      "id": "ticket-server",
+      "name": "Ticket server — merkezi auto_increment",
+      "explain": "Ticket server, merkezi tek bir veritabanı sunucusunun auto_increment özelliğini kullanarak tüm web sunucularına ID dağıtma fikridir; Flickr, dağıtık primary key üretmek için bu yöntemi geliştirmişti. Tüm web sunucuları ID almak için aynı ticket server'a bağlanır. Artıları: ID'ler sayısaldır, uygulaması kolaydır ve küçük–orta ölçekli uygulamalar için iş görür. En büyük eksisi single point of failure'dır: tek ticket server çökerse ona bağımlı tüm sistemler sorun yaşar. Bunu önlemek için birden çok ticket server kurulabilir, ama bu da veri senkronizasyonu gibi yeni zorluklar getirir.",
+      "key_points": [
+        "Tek merkezi DB'de auto_increment → herkese bilet",
+        "Artı: sayısal ID",
+        "Artı: kolay; küçük–orta ölçek için uygun",
+        "Eksi: single point of failure",
+        "Birden çok ticket server → SPOF azalır ama senkronizasyon derdi başlar"
+      ],
+      "analogy": "Bankadaki tek sıra numarası makinesi: herkes oradan numara alır, düzen kusursuz; ama makine bozulursa tüm şube kilitlenir. İki makine koyarsan da aynı numarayı vermemeleri için birbirleriyle anlaşmaları gerekir.",
+      "visual": "Dört web sunucusundan aşağıdaki tek 'Ticket Server' kutusuna çizgiler iner (Figure 7-4). Biletler sırayla 1001, 1002… diye akar. 'Ticket server'ı çökert' butonuna basınca tüm çizgiler kırmızıya döner ve web sunucuları 'ID yok!' uyarısı verir. İkinci ticket server eklenince ikisi arasında yanıp sönen bir 'senkron?' köprüsü belirir."
+    },
+    {
+      "id": "snowflake-layout",
+      "name": "Twitter snowflake — 64-bit ID'yi bölümlere ayırmak",
+      "explain": "Önceki yaklaşımların hiçbiri gereksinimlerin hepsini karşılamaz; Twitter'ın snowflake adlı ID üretim sistemi ise karşılar. Fikir 'böl ve yönet'tir: ID'yi doğrudan üretmek yerine 64 bit'i anlamlı bölümlere ayırırız. Soldan sağa: 1 bit sign bit, 41 bit timestamp, 5 bit datacenter ID, 5 bit machine ID ve 12 bit sequence number. Toplam 1 + 41 + 5 + 5 + 12 = 64 bit. Datacenter ve machine ID her makineye benzersiz bir 'imza' verdiği için makineler birbirine danışmadan çakışmasız ID üretir; timestamp en anlamlı bitlerde durduğu için ID'ler zamana göre sıralanır; sequence number aynı milisaniyedeki birden çok ID'yi ayırır.",
+      "key_points": [
+        "Böl ve yönet: ID = bit alanlarının birleşimi",
+        "1 | 41 | 5 | 5 | 12 = 64 bit",
+        "Koordinasyon yok: her makinenin (DC, machine) çifti benzersiz",
+        "Timestamp en üstte → zaman sıralı",
+        "Sayısal ve 64-bit'e sığar → tüm gereksinimler karşılanır"
+      ],
+      "analogy": "Bir apartman adresi gibi: şehir (datacenter), bina (machine), saat damgası ve o dakikadaki sıra numarası birleşince kimsenin karıştıramayacağı tek bir adres çıkar.",
+      "visual": "64 hücreli yatay bir şerit; hücreler animasyonla beş renkli bölgeye ayrılır: gri 1 (sign), yeşil 41 (timestamp), mor 5 (datacenter), sarı 5 (machine), mavi 12 (sequence). Her bölgenin üstünde bit sayısı etiketi; üzerine gelince açıklama balonu."
+    },
+    {
+      "id": "sign-bit",
+      "name": "Sign bit — 1 bitlik işaret biti",
+      "explain": "En soldaki 1 bit her zaman 0'dır. Gelecekte kullanılmak üzere ayrılmıştır ve potansiyel olarak işaretli (signed) ile işaretsiz (unsigned) sayıları ayırt etmek için kullanılabilir. Pratikte 0 olması, ID'nin işaretli 64-bit bir tamsayı olarak saklandığında pozitif kalmasını da sağlar.",
+      "key_points": [
+        "1 bit, daima 0",
+        "Gelecek kullanım için rezerve",
+        "Signed/unsigned ayrımı için kullanılabilir"
+      ],
+      "analogy": "Formlardaki 'resmi kullanım içindir, boş bırakınız' kutusu.",
+      "visual": "Şeridin en solundaki gri hücre kilit ikonu taşır ve her üretilen ID'de 0 olarak kalır."
+    },
+    {
+      "id": "snowflake-timestamp",
+      "name": "Timestamp (41 bit) — epoch'tan beri milisaniye",
+      "explain": "Timestamp, ID'nin en önemli 41 bitini oluşturur ve epoch'tan ya da özel bir custom epoch'tan bu yana geçen milisaniyeyi tutar. Bölüm, Twitter snowflake'in varsayılan epoch'unu kullanır: 1288834974657, yani 4 Kasım 2010, 01:42:54 UTC. Zaman ilerledikçe timestamp büyüdüğü ve en anlamlı bitlerde durduğu için ID'ler zamana göre sıralanabilir. İkili gösterimden UTC'ye dönüş: 41 bitlik kısım ondalığa çevrilir, epoch eklenir, çıkan milisaniye UTC zamanına dönüştürülür; ters yönde de aynı yöntem uygulanır. 41 bitle temsil edilebilecek en büyük değer 2^41 − 1 = 2199023255551 ms'dir; bu da yaklaşık 69 yıl eder. Yani generator yaklaşık 69 yıl çalışır; epoch'u bugüne yakın seçmek taşma (overflow) anını erteler. 69 yıl sonra yeni bir epoch ya da ID'leri taşımak için başka teknikler gerekir.",
+      "key_points": [
+        "41 bit, en anlamlı bitler → zaman sıralı ID",
+        "Değer = şimdiki ms − epoch",
+        "Twitter epoch: 1288834974657 (4 Kasım 2010 01:42:54 UTC)",
+        "Maks: 2^41 − 1 = 2199023255551 ms ≈ 69 yıl",
+        "Custom epoch bugüne yakınsa taşma daha geç gelir",
+        "69 yıl sonra: yeni epoch veya ID göçü"
+      ],
+      "analogy": "Bir kronometreyi şirketin kuruluş gününde sıfırlamak: 1970'ten değil de kuruluş gününden saymaya başlarsan, kronometrenin hanesi daha geç dolar.",
+      "visual": "Yeşil 41 bitlik bölge bir dijital saat gibi her milisaniyede ilerler. Örnek dönüşüm adım adım animasyon: 0-00100010101001011010011011000101101011000-01010-01100-000000000000 → 41 bit ondalığa: 297616116568 → + epoch 1288834974657 → 1586451091225 → 'Apr 09 2020 16:51:31 UTC'. Yanında bir 'ömür çubuğu' 2^41 ms'nin ~69 yıla denk geldiğini gösterir; epoch slider'ı sağa kaydırınca taşma tarihi de ileri gider."
+    },
+    {
+      "id": "datacenter-machine-id",
+      "name": "Datacenter ID & Machine ID — 5 + 5 bit",
+      "explain": "Datacenter ID 5 bittir ve 2^5 = 32 veri merkezini, machine ID de 5 bittir ve veri merkezi başına 2^5 = 32 makineyi temsil eder. Bu iki değer başlangıçta (startup) seçilir ve sistem çalışmaya başladıktan sonra genelde sabit kalır. Bunları değiştirmek dikkatli bir inceleme gerektirir, çünkü yanlışlıkla iki makinenin aynı (datacenter, machine) çiftine sahip olması ID çakışmalarına yol açar. Buna karşılık timestamp ve sequence number, generator çalışırken anlık üretilir.",
+      "key_points": [
+        "Datacenter ID: 5 bit → 32 veri merkezi",
+        "Machine ID: 5 bit → DC başına 32 makine (toplam 32 × 32 = 1024)",
+        "Startup'ta atanır, genelde sabit",
+        "Yanlışlıkla değişiklik → ID çakışması riski",
+        "Timestamp ve sequence ise çalışma anında üretilir"
+      ],
+      "analogy": "Plaka il kodu ve harf grubu gibi: araç trafiğe çıktıktan sonra rastgele değiştirilirse iki araç aynı plakayı taşıyabilir.",
+      "visual": "Bir harita üzerinde 32'ye kadar veri merkezi pini, her birine tıklayınca 32 yuvalı bir raf açılır. Oyuncu iki makineye yanlışlıkla aynı machine ID'yi atarsa o iki makinenin ürettiği ID'ler aynı anda kırmızı 'DUPLICATE' patlamasıyla çarpışır."
+    },
+    {
+      "id": "sequence-number",
+      "name": "Sequence number (12 bit) — milisaniye içi sayaç",
+      "explain": "Sequence number 12 bittir, yani 2^12 = 4096 farklı değer alabilir. Aynı makinede/proseste üretilen her ID için 1 artar ve her milisaniyede 0'a sıfırlanır. Bu yüzden aynı sunucuda bir milisaniyede birden fazla ID üretilmedikçe değeri 0'dır. Teorik olarak bir makine milisaniyede en fazla 4096 yeni ID üretebilir; bu da makine başına saniyede yaklaşık 4 milyon ID demektir ve 10.000 ID/s gereksiniminin çok üzerindedir.",
+      "key_points": [
+        "12 bit → 4096 değer",
+        "Her ID'de +1, her yeni milisaniyede 0",
+        "Bir ms'de tek ID üretiliyorsa değeri 0",
+        "Makine başına teorik maks: 4096 ID / ms"
+      ],
+      "analogy": "Bir fırının her dakika başında sıfırlanan sıra makinesi: o dakika içinde gelen müşteriler 0, 1, 2… alır; dakika değişince sayaç baştan başlar, ama saat etiketi farklı olduğu için numaralar asla karışmaz.",
+      "visual": "Mavi 12 bitlik bölge bir kilometre sayacı gibi dönüyor. Aynı milisaniyede gelen istekler çubuğu 0, 1, 2… doldurur; milisaniye tik'iyle sayaç 0'a düşer. Yük slider'ı aşırı yükseltilince sayaç 4095'e dayanır ve kırmızı 'bu ms dolu' uyarısı yanar."
+    },
+    {
+      "id": "snowflake-deep-dive",
+      "name": "Deep dive — sabit alanlar vs çalışma anı alanları",
+      "explain": "Deep dive'da snowflake tabanlı tasarım netleşir: bir ID'nin dört alanından ikisi (datacenter ID ve machine ID) makine ayağa kalkarken bir kere belirlenir, diğer ikisi (timestamp ve sequence number) her ID üretiminde hesaplanır. Bu ayrım hem kolay ölçeklenmeyi hem de çakışmasızlığı açıklar: makineler arasında farkı sabit alanlar, aynı makinede zamanla farkı timestamp, aynı milisaniyedeki farkı sequence sağlar. Böylece hiçbir merkezi koordinatöre gerek kalmadan ID'ler hem eşsiz hem zaman sıralı olur.",
+      "key_points": [
+        "Sabit: datacenter ID, machine ID (startup'ta)",
+        "Dinamik: timestamp, sequence (çalışırken)",
+        "Makineler arası eşsizlik → sabit alanlar",
+        "Zaman içinde eşsizlik → timestamp",
+        "Aynı ms içinde eşsizlik → sequence"
+      ],
+      "analogy": "Bir otelde oda anahtarı: kat ve oda numarası sabit, ama giriş tarihi ve o gün kaçıncı anahtar basıldığı her seferinde değişir.",
+      "visual": "Bir ID oluşturma animasyonunda mor ve sarı bölümler kilitli (startup'ta bir kez yazılmış, kilit ikonu), yeşil ve mavi bölümler her üretimde dönen ruletler gibi canlı güncellenir."
+    },
+    {
+      "id": "clock-sync",
+      "name": "Clock synchronization — saat senkronizasyonu (wrap-up)",
+      "explain": "Tasarım, ID üreten sunucuların aynı saate sahip olduğunu varsayar. Bu varsayım bir sunucu birden çok çekirdekte çalışırken doğru olmayabilir; aynı sorun çok makineli senaryolarda da vardır. Kitap çözümleri kapsam dışında bırakır, ama sorunun varlığını bilmenin önemli olduğunu vurgular. En yaygın çözüm Network Time Protocol (NTP)'dür.",
+      "key_points": [
+        "Varsayım: tüm generator'lar aynı saati görür",
+        "Çok çekirdek ve çok makinede bu varsayım bozulabilir",
+        "En popüler çözüm: NTP",
+        "Mülakatta sorunun farkında olduğunu göster"
+      ],
+      "analogy": "Bir yarışta her hakemin kendi kol saatiyle süre tutması: saatler senkron değilse kimin önce bitirdiği tartışmalı olur.",
+      "visual": "İki makinenin üstünde birbirinden birkaç ms sapmış dijital saatler; ürettikleri ID'ler zaman çizgisine dizildiğinde gerçek oluş sırasıyla ID sırasının çaprazlandığı görülür. 'NTP ile senkronla' butonu saatleri hizalar."
+    },
+    {
+      "id": "section-length-tuning",
+      "name": "Section length tuning — bit bölümlerini ayarlamak (wrap-up)",
+      "explain": "Bit bölümlerinin uzunlukları sabit bir yasa değildir; uygulamanın ihtiyacına göre ayarlanabilir. Örneğin eşzamanlılığı düşük ama çok uzun süre yaşayacak bir uygulamada sequence number bitlerini azaltıp timestamp bitlerini artırmak etkilidir: milisaniye başına daha az ID üretilebilir ama generator çok daha uzun yıllar taşmadan çalışır.",
+      "key_points": [
+        "Bit dağılımı ihtiyaca göre değiştirilebilir",
+        "Düşük eşzamanlılık + uzun ömür → daha az sequence, daha çok timestamp biti",
+        "Her bit timestamp'e eklendiğinde ömür 2 katına çıkar; sequence'ten bir bit almak ms başı kapasiteyi yarıya indirir"
+      ],
+      "analogy": "Bir pastayı dilimlemek gibi: misafir azsa ama parti uzun sürecekse, 'anlık porsiyon' dilimini küçültüp 'zaman' dilimini büyütürsün.",
+      "visual": "64 bitlik şerit üzerinde yeşil–mavi sınırını sürüklenebilir bir tutamaç. Sürükledikçe iki gösterge güncellenir: 'Ömür (yıl)' ve 'ms başına maks ID'."
+    },
+    {
+      "id": "id-high-availability",
+      "name": "High availability — ID generator kritik bir sistemdir (wrap-up)",
+      "explain": "ID generator, neredeyse her yazma işleminin bağımlı olduğu görev-kritik (mission-critical) bir sistemdir; durursa yeni kayıt, mesaj ya da gönderi oluşturulamaz. Bu yüzden yüksek erişilebilir olmak zorundadır. Snowflake yaklaşımında her makine kendi ID'sini ürettiği için tek bir merkezi nokta yoktur; bu, ticket server'ın single point of failure sorununa karşı doğal bir avantajdır.",
+      "key_points": [
+        "ID generator = mission-critical",
+        "Yüksek erişilebilirlik şart",
+        "Merkezi tek nokta olmaması (snowflake) erişilebilirliğe yardımcı olur"
+      ],
+      "analogy": "Bir hastanenin hasta kayıt numarası sistemi: o çökerse yeni hasta kabul edilemez, bu yüzden yedeksiz olmamalı.",
+      "visual": "Snowflake modunda bir generator makinesi kapatılır; diğer makineler ID üretmeye devam eder ve sistem göstergesi yeşil kalır. Ticket server modunda aynı işlem tüm sistemi kırmızıya boyar."
+    }
+  ],
+  "flows": [
+    {
+      "name": "Snowflake ID üretimi (tek makine)",
+      "steps": [
+        "Makine başlarken datacenter ID (5 bit) ve machine ID (5 bit) atanır ve sabitlenir",
+        "Bir ID isteği gelince generator şimdiki zamanı milisaniye cinsinden okur",
+        "Timestamp = şimdiki ms − epoch (Twitter epoch 1288834974657) hesaplanır",
+        "Aynı milisaniyede daha önce ID üretildiyse sequence number 1 artırılır; yeni bir milisaniyeyse 0'a sıfırlanır",
+        "Bitler birleştirilir: 0 | timestamp(41) | datacenter(5) | machine(5) | sequence(12)",
+        "Ortaya çıkan 64-bit sayısal ID istemciye döner"
+      ]
+    },
+    {
+      "name": "ID'den UTC zamanına dönüş (Figure 7-7)",
+      "steps": [
+        "ID'nin ikili gösteriminden sign bitinden sonraki 41 bitlik timestamp bölümü ayrılır",
+        "Bu 41 bit ondalığa çevrilir (örnek: 297616116568)",
+        "Twitter epoch eklenir: 297616116568 + 1288834974657 = 1586451091225",
+        "Milisaniye UTC zamanına çevrilir: Apr 09 2020 16:51:31 UTC"
+      ]
+    },
+    {
+      "name": "Mülakat akışı (Step 1–4)",
+      "steps": [
+        "Step 1: Netleştirme soruları — eşsiz mi, sıralı mı, 1'er mi artar, sayısal mı, uzunluk, ölçek",
+        "Step 2: Seçenekleri sun — multi-master replication, UUID, ticket server, snowflake; artı/eksileri",
+        "Step 3: Deep dive — snowflake bit düzeni, sabit vs dinamik alanlar, timestamp ve sequence detayları",
+        "Step 4: Wrap-up — clock synchronization (NTP), section length tuning, high availability"
+      ]
+    },
+    {
+      "name": "Multi-master replication ile ID üretimi",
+      "steps": [
+        "k adet veritabanı sunucusu kurulur (örnekte k = 2)",
+        "Her sunucuya farklı başlangıç değeri verilir (1 ve 2)",
+        "Her sunucu auto_increment ile bir sonraki ID'yi önceki ID + k olarak üretir (1,3,5… ve 2,4,6…)",
+        "Web sunucuları ID'yi bu veritabanlarından alır"
+      ]
+    }
+  ],
+  "numbers": [
+    { "label": "Hedef üretim hızı", "value": "10.000 ID / saniye (üstü)", "note": "Ölçek gereksinimi." },
+    { "label": "ID uzunluğu", "value": "64 bit", "note": "UUID'yi (128 bit) eleyen gereksinim." },
+    { "label": "UUID uzunluğu", "value": "128 bit", "note": "64-bit gereksinimine sığmaz." },
+    { "label": "UUID çakışma olasılığı", "value": "Yaklaşık 100 yıl boyunca saniyede 1 milyar UUID → tek çakışma olasılığı %50", "note": "Çakışma pratikte yok denecek kadar düşük." },
+    { "label": "Multi-master artış adımı", "value": "sonraki ID = önceki ID + k (k = DB sunucu sayısı; örnekte k = 2 → 1,3,5… / 2,4,6…)", "note": "Sunucu sayısı değişince k değişir; iyi ölçeklenmez." },
+    { "label": "Snowflake bit düzeni", "value": "1 (sign) + 41 (timestamp) + 5 (datacenter) + 5 (machine) + 12 (sequence) = 64", "note": "Böl ve yönet." },
+    { "label": "Twitter epoch", "value": "1288834974657 ms = 4 Kasım 2010, 01:42:54 UTC", "note": "Timestamp bu andan itibaren sayılır." },
+    { "label": "41-bit maks timestamp", "value": "2^41 − 1 = 2199023255551 ms", "note": "Taşma sınırı." },
+    { "label": "Generator ömrü", "value": "2199023255551 ms / 1000 / 365 / 24 / 3600 ≈ 69 yıl", "note": "Epoch bugüne yakın seçilirse taşma ertelenir." },
+    { "label": "Veri merkezi sayısı", "value": "2^5 = 32", "note": "5 bit datacenter ID." },
+    { "label": "Veri merkezi başına makine", "value": "2^5 = 32", "note": "5 bit machine ID; toplam 32 × 32 = 1024 generator." },
+    { "label": "Sequence kapasitesi", "value": "2^12 = 4096 / ms / makine", "note": "Teorik üst sınır; 4096 × 1000 ≈ 4,1 milyon ID/s/makine." },
+    { "label": "Örnek decode (Figure 7-7)", "value": "41-bit = 297616116568; + 1288834974657 = 1586451091225 → Apr 09 2020 16:51:31 UTC; datacenter 01010 = 10, machine 01100 = 12, sequence = 0", "note": "İkili → UTC dönüşümü." }
+  ],
+  "tradeoffs": [
+    {
+      "topic": "Dağıtık ID üretim yaklaşımları",
+      "options": [
+        { "name": "Multi-master replication", "pros": ["DB'nin auto_increment'ini kullanır", "ID üretimi DB sayısıyla ölçeklenir", "Sayısal"], "cons": ["Çoklu veri merkezine ölçeklemesi zor", "Sunucular arası ID'ler zamanla artmaz", "Sunucu ekle/çıkar durumunda iyi ölçeklenmez"] },
+        { "name": "UUID", "pros": ["Basit", "Koordinasyon/senkronizasyon yok", "Web sunucularıyla kolay ölçeklenir"], "cons": ["128 bit (64 değil)", "Zamanla artmaz", "Sayısal olmayabilir"] },
+        { "name": "Ticket server", "pros": ["Sayısal ID", "Uygulaması kolay; küçük–orta ölçek için iyi"], "cons": ["Single point of failure", "Birden çok ticket server → veri senkronizasyonu sorunu"] },
+        { "name": "Twitter snowflake", "pros": ["64-bit, sayısal", "Zamana göre sıralı", "Koordinasyonsuz, dağıtık ortamda ölçeklenir", "Makine başı 4096 ID/ms"], "cons": ["Sunucu saatlerinin senkron olması varsayımı (NTP gerekir)", "Datacenter/machine ID'lerinin dikkatli yönetimi gerekir", "41 bit timestamp ≈ 69 yıl sonra taşar"] }
+      ],
+      "verdict": "Gereksinimlerin (eşsiz, sayısal, 64-bit, zaman sıralı, 10K+/s) tamamını karşılayan tek seçenek snowflake; ticket server küçük–orta ölçekte pratik, UUID 64-bit/sıralama şartı yoksa en basit yol."
+    },
+    {
+      "topic": "Bit bölümlerinin uzunluğu",
+      "options": [
+        { "name": "Varsayılan (41 timestamp / 12 sequence)", "pros": ["≈69 yıl ömür", "Makine başı 4096 ID/ms"], "cons": ["Çok uzun ömürlü sistemlerde yeni epoch/göç gerekir"] },
+        { "name": "Daha çok timestamp, daha az sequence", "pros": ["Daha uzun ömür"], "cons": ["Milisaniye başına daha az ID"] }
+      ],
+      "verdict": "Düşük eşzamanlılıklı ve uzun ömürlü uygulamalarda sequence bitlerinden timestamp'e kaydırmak etkilidir."
+    },
+    {
+      "topic": "Epoch seçimi",
+      "options": [
+        { "name": "Standart/eski epoch", "pros": ["Basit, ortak referans"], "cons": ["41 bitin bir kısmı geçmiş yıllara harcanır → taşma daha erken"] },
+        { "name": "Bugüne yakın custom epoch", "pros": ["Taşma anı ertelenir"], "cons": ["Epoch değerinin tüm sistemlerde tutarlı bilinmesi gerekir"] }
+      ],
+      "verdict": "Custom epoch'u bugüne yakın seçmek, generator'ın kullanılabilir ömrünü uzatır."
+    }
+  ],
+  "simulation": {
+    "title": "Kar Tanesi Fabrikası: ID Turnuvası",
+    "goal": "Aşama 1'de dört ID üreticisini beş gereksinim kapısından geçirip hangisinin hepsini geçtiğini bul (doğru cevap: snowflake). Aşama 2'de kendi snowflake fabrikanı 4 veri merkezi × 4 makineyle kur ve 60 saniyelik yük testini 0 duplicate, 0 sıralama ihlali (aynı makinede monoton artış) ve ≥ 10.000 ID/s ile bitir. Bonus yıldız: 'Saat kayması' olayını doğru tepkiyle atlat ve 'ömür' görevinde 100+ yıl hedefi için bit bölümlerini doğru ayarla.",
+    "mechanic": "AŞAMA 1 — Turnuva: Ekranda dört 'fabrika' makinesi (Multi-master, UUID, Ticket server, Snowflake) ve beş kapı: Unique, Numeric, 64-bit, Time-ordered, 10K/s & dayanıklılık. Oyuncu bir makineyi kapıya sürükler, makine 20 örnek ID üretir ve kapı canlı test eder: 64-bit kapısı ID'yi 64 hücreli yuvaya sokmaya çalışır (UUID taşar), Numeric kapısı harf içeren ID'leri yakalar (UUID), Time-ordered kapısı ID'leri üretim saatine göre dizip ID sırasıyla karşılaştırır (multi-master ve UUID bozuk), dayanıklılık kapısı rastgele bir bileşeni çökertir (ticket server tek nokta → tüm üretim durur) ve '+1 sunucu' olayı tetikler (multi-master k değişir, ayar gerekir). Her kapıda yeşil tik veya kırmızı X; oyuncu sonunda 'Kazanan' seçer. AŞAMA 2 — Fabrika: 3D/2D bir dünya haritasında veri merkezi binaları; oyuncu her binaya datacenter ID (0–31), her makineye machine ID (0–31) atar (sürükle-bırak etiketler). Yük slider'ı (ID isteği/saniye) ve 'olay' butonları: 'Makine ekle', 'Machine ID'yi değiştir' (yanlış ID verilirse çakışma), 'Saat geri kaydı', 'Burst: tek makineye 5000 istek/ms'. Her üretilen ID ekranda renkli 64-bit şerit olarak akar (yeşil timestamp, mor DC, sarı machine, mavi sequence). Sağ panelde: üretilen toplam, ID/s, duplicate sayacı, monotonluk ihlali sayacı, bekleyen istek kuyruğu. Duplicate olursa iki aynı ID kırmızı patlamayla çarpışır ve can gider; sequence 4095'i aşmaya çalışınca o makinede 'sonraki ms'yi bekle' kum saati görünür ve gecikme artar. 'Bit tasarım masası' (bonus): sign 1 bit sabit, diğer bölüm uzunlukları sürüklenebilir; toplam 64'te kilitli; göstergeler ömür (yıl), DC sayısı, makine sayısı, ms başı kapasite.",
+    "params": "epoch = 1288834974657 (varsayılan; slider ile custom epoch); bit düzeni varsayılan 1/41/5/5/12; veri merkezi = 4, makine/DC = 4; yük = 20.000 ID/s (slider 1.000–5.000.000); tick = 1 ms simülasyon zamanı (görsel olarak yavaşlatılmış, hız çarpanı ×1/×10/×100); saat kayması olayı = −5 ms; test süresi = 60 s simülasyon; burst = tek makineye 5000 istek aynı ms içinde.",
+    "logic": "Tüm hesaplar BigInt ile yapılmalı (JS Number 53 bit'i aşamaz).\nconst EPOCH = 1288834974657n; SEQ_BITS=12n, MACH_BITS=5n, DC_BITS=5n;\nconst MAX_SEQ = (1n<<SEQ_BITS)-1n  // 4095\nstate per machine: lastTs = -1n, seq = 0n, dcId, machineId (startup'ta sabit)\nnextId():\n  now = currentMillis()\n  if (now < lastTs) → saat geri kaydı: oyun burada 'Reddet/bekle' veya 'Görmezden gel' seçimi sunar; görmezden gelinirse aynı (ts, seq) üretilebilir → duplicate/monotonluk ihlali gösterilir (bölüm bu sorunu clock synchronization başlığıyla anar; çözüm olarak NTP'den söz eder — bekleme/reddetme yaygın uygulama pratiğidir, oyunda 'genel bilgi' etiketiyle sunulur)\n  if (now == lastTs) { seq = (seq + 1n) & MAX_SEQ; if (seq == 0n) { now = waitUntil(now+1) } }  // ms başına 4096 sınırı\n  else seq = 0n   // her yeni ms'de sıfırla\n  lastTs = now\n  id = ((now - EPOCH) << 22n) | (dcId << 17n) | (machineId << 12n) | seq\n  // 22 = 5+5+12, 17 = 5+12; sign bit (bit 63) daima 0\ndecode(id): ts = (id >> 22n) + EPOCH; dc = (id >> 17n) & 31n; m = (id >> 12n) & 31n; seq = id & 4095n\nDoğrulama örneği: timestamp bölümü 297616116568, dc=10, m=12, seq=0 → id = 1248292468186988544; decode → 1586451091225 ms → 2020-04-09 16:51:31.225 UTC.\nÖmür hesabı (bit tasarım masası): years = (2^tBits − 1) / 1000 / 3600 / 24 / 365  (41 bit → ≈ 69,7); taşma tarihi = epoch + 2^tBits − 1 ms (varsayılan epoch ile ≈ 2080).\nKapasite: perMachinePerMs = 2^sBits; toplam generator = 2^dcBits × 2^mBits.\nMulti-master simülasyonu: server i (1..k) üretir i, i+k, i+2k…; zaman-sıra testi: her sunucu farklı hızda istek alır, ID sırası ≠ üretim sırası olduğunda ihlal.\nUUID simülasyonu: 128-bit rastgele hex (8-4-4-4-12 formatı) üret; 64-bit ve numeric kapısında başarısız.\nTicket server: tek sayaç; çökertilince tüm istekler başarısız.\nDuplicate tespiti: üretilen tüm ID'ler bir Set'te; aynı ID tekrar gelirse çarpışma animasyonu.",
+    "teaches": ["unique-id-problem", "id-requirements", "multi-master-replication", "uuid", "ticket-server", "snowflake-layout", "sign-bit", "snowflake-timestamp", "datacenter-machine-id", "sequence-number", "snowflake-deep-dive", "clock-sync", "section-length-tuning", "id-high-availability"],
+    "three_d": "Three.js'te dönen bir dünya küresi üzerinde veri merkezi kuleleri (her biri DC rengiyle); kulelerin içinden kar tanesi şeklinde partiküller fırlar ve her kar tanesi yaklaşınca 64 küçük küpten oluşan renkli bir çubuğa (bit şeridi) dönüşür, ardından ortak bir zaman ekseni boyunca sırasıyla dizilir. Duplicate olduğunda iki çubuk çarpışıp kırmızı parçacıklara ayrılır. Timestamp ömrü, küre etrafında 69 yıllık bir halka ile gösterilebilir; custom epoch kaydırıldıkça halkanın bitiş noktası ileri gider."
+  },
+  "mini_interactions": [
+    {
+      "concept": "snowflake-layout",
+      "type": "drag-order",
+      "spec": "64 hücreli boş bir şerit ve karışık beş blok: 'timestamp 41', 'sequence number 12', 'sign bit 1', 'machine ID 5', 'datacenter ID 5'. Öğrenci blokları soldan sağa doğru sıraya sürükler. Doğru sıra: sign bit (1) → timestamp (41) → datacenter ID (5) → machine ID (5) → sequence number (12). Kontrol: bit toplamı 64. Yanlış yerleştirmede ipucu: 'ID'lerin zamanla sıralanması için hangi alan en anlamlı bitlerde olmalı?'"
+    },
+    {
+      "concept": "snowflake-timestamp",
+      "type": "calculator",
+      "spec": "Figure 7-7 dönüşümü adım adım: girdi ikili ID '0-00100010101001011010011011000101101011000-01010-01100-000000000000'. Adım 1: 41 bitlik kısmı ondalığa çevir → 297616116568. Adım 2: Twitter epoch 1288834974657 ekle → 1586451091225. Adım 3: UTC'ye çevir → Apr 09 2020 16:51:31 UTC. Ek alanlar: datacenter 01010 → 10, machine 01100 → 12, sequence → 0. Ters yön modu: öğrenci bir UTC tarih seçer, araç (ms − epoch) değerini 41 bit ikiliye çevirip şeride yazar. Her adımda öğrenci önce cevabı tahmin eder (çoktan seçmeli), sonra animasyon doğruyu gösterir."
+    },
+    {
+      "concept": "uuid",
+      "type": "sort-into-buckets",
+      "spec": "Dört kova: Multi-master replication, UUID, Ticket server, Snowflake. Kartlar ve doğru kovaları: 'Her sunucu ID'yi k artırır' → Multi-master; 'Çoklu veri merkezine ölçeklemek zor' → Multi-master; 'Sunucu ekle/çıkar durumunda iyi ölçeklenmez' → Multi-master; '128 bit uzunluğunda' → UUID; 'Sunucular arası koordinasyon gerektirmez, web sunucularıyla ölçeklenir' → UUID; 'Sayısal olmayabilir' → UUID; 'Merkezi tek DB'de auto_increment' → Ticket server; 'Single point of failure' → Ticket server; 'Küçük–orta ölçek için kolay ve yeterli' → Ticket server; '1+41+5+5+12 bit düzeni' → Snowflake; 'Makine başı ms'de 4096 ID' → Snowflake; 'Sunucu saatlerinin senkron olduğunu varsayar' → Snowflake. Not: 'ID'ler zamanla artmaz' kartı hem Multi-master hem UUID için doğrudur; iki kovaya da kabul edilir."
+    },
+    {
+      "concept": "multi-master-replication",
+      "type": "step-animation",
+      "spec": "k slider'ı (2–4) ve 'İstek gönder' butonu. k=2: sunucu A 1,3,5,7…, sunucu B 2,4,6,8… üretir. İstekler rastgele sunuculara gider ve her ID'nin üretim saati gösterilir. Görev 1: 'Sunucu A'nın son ID'si 5 ise bir sonraki?' → 7. Görev 2: Zaman çizgisinde, B'nin 10:00:05'te ürettiği 4 ile A'nın 10:00:07'de ürettiği 3 gösterilir → öğrenci 'ID'ler zamanla artıyor mu?' sorusuna 'Hayır' der. Görev 3: k'yı 3'e çıkar → mevcut dizilerin yeniden ayarlanması gerektiğini gösteren uyarı; öğrenci eksiyi ('sunucu ekle/çıkar durumunda iyi ölçeklenmez') seçer."
+    },
+    {
+      "concept": "sequence-number",
+      "type": "slider",
+      "spec": "Slider: bir makineye bir milisaniyede gelen istek sayısı (1–6000). Gösterim: sequence sayacı 0'dan başlayıp her istekte +1; ms bittiğinde 0'a döner. 1 istek/ms → sequence hep 0 (doğru gözlem: 'tek ID üretilirse alan 0'dır'). 4096 istek/ms → 0…4095 tam dolar. 4097+ → fazla istekler bir sonraki milisaniyeyi bekler (kum saati). Soru: 'Bir makine bir ms'de teorik en fazla kaç ID üretir?' → 4096. Ek soru: 'Makine başına saniyede?' → 4.096.000."
+    },
+    {
+      "concept": "section-length-tuning",
+      "type": "slider",
+      "spec": "Timestamp bitleri (35–47) slider'ı; sequence bitleri = 53 − timestamp bitleri (DC 5 ve machine 5 sabit, sign 1). Göstergeler: ömür yıl = (2^t − 1)/1000/3600/24/365 ve ms başı kapasite = 2^s. Değer kontrolleri: t=41, s=12 → ≈69 yıl, 4096/ms; t=42, s=11 → ≈139 yıl, 2048/ms; t=43, s=10 → ≈279 yıl, 1024/ms. Görev: 'Düşük eşzamanlılıklı, 100+ yıl yaşaması gereken bir arşiv sistemi' → doğru: t ≥ 42 (sequence azaltılır). Ek epoch slider'ı: custom epoch'u bugüne yaklaştırınca taşma yılı ileri kayar."
+    }
+  ],
+  "quiz": [
+    {
+      "q": "Tek veritabanında iyi çalışan auto_increment primary key, dağıtık bir sistemde neden yetersiz kalır?",
+      "options": ["auto_increment sayısal ID üretemez", "Tek DB sunucusu yetmez ve birden çok DB arasında düşük gecikmeyle eşsiz ID üretmek zordur", "auto_increment 128-bit ID üretir", "auto_increment ID'leri zamana göre sıralamaz"],
+      "answer": 1,
+      "explain": "Bölümün başlangıç gerekçesi: tek bir veritabanı sunucusu yeterince büyük değildir ve çok veritabanında minimum gecikmeyle eşsiz ID üretmek zordur. auto_increment sayısal ve tek DB'de sıralıdır; sorun dağıtık ortamdadır."
+    },
+    {
+      "q": "Multi-master replication ile 2 veritabanı sunucusu kullanıyorsun. Sunucu A'nın en son ürettiği ID 5. A'nın üreteceği bir sonraki ID nedir?",
+      "options": ["6", "10", "8", "7"],
+      "answer": 3,
+      "explain": "Her sunucu bir sonraki ID'yi önceki ID + k olarak üretir; k = sunucu sayısı = 2. 5 + 2 = 7. 6 cazip görünür ama o, diğer sunucunun (2,4,6…) dizisine aittir."
+    },
+    {
+      "q": "Gereksinimler: eşsiz, sayısal, 64-bit, zamana göre sıralı. UUID bu gereksinimleri neden karşılamaz?",
+      "options": ["Çakışma olasılığı çok yüksek olduğu için", "Sunucular arası koordinasyon gerektirdiği için", "128 bit uzunluğunda, zamanla artmıyor ve sayısal olmayabiliyor", "Tek noktadan arızaya (SPOF) yol açtığı için"],
+      "answer": 2,
+      "explain": "UUID'nin eksileri: 128 bit (64 istiyoruz), zamanla artmaz, sayısal olmayabilir. Çakışma olasılığı aksine çok düşüktür ve koordinasyon gerektirmez; SPOF ise ticket server'ın sorunudur."
+    },
+    {
+      "q": "Küçük bir ekip, tek bir merkezi veritabanının auto_increment'iyle tüm web sunucularına ID dağıtan bir ticket server kurdu. En büyük risk nedir?",
+      "options": ["ID'ler sayısal olmaz", "Single point of failure: ticket server düşerse ona bağlı tüm sistemler etkilenir", "ID'ler 128 bit olur", "Her web sunucusu kendi ID'sini ürettiği için çakışma olur"],
+      "answer": 1,
+      "explain": "Ticket server'ın ana eksisi tek noktadan arızadır. Birden çok ticket server kurmak bunu azaltır ama veri senkronizasyonu gibi yeni sorunlar getirir. ID'ler sayısaldır ve küçük–orta ölçekte yöntem iş görür."
+    },
+    {
+      "q": "Snowflake ID'lerinin zamana göre sıralanabilmesini sağlayan nedir?",
+      "options": ["Timestamp'in ID'nin en anlamlı 41 bitinde (sign bitinden hemen sonra) yer alması", "Sequence number'ın her ID'de 1 artması", "Datacenter ID'nin 5 bit olması", "Sign bitinin her zaman 0 olması"],
+      "answer": 0,
+      "explain": "Timestamp en anlamlı bitlerde durduğu ve zamanla büyüdüğü için, daha sonra üretilen ID sayısal olarak daha büyüktür. Sequence yalnızca aynı milisaniyedeki ID'leri ayırır ve her ms sıfırlanır."
+    },
+    {
+      "q": "Snowflake düzeninde 5 bit datacenter ID ve 5 bit machine ID var. Toplamda en fazla kaç ayrı generator (makine) desteklenir?",
+      "options": ["64", "1024", "10", "4096"],
+      "answer": 1,
+      "explain": "2^5 = 32 veri merkezi × 2^5 = 32 makine = 1024. 4096, 12 bitlik sequence'ın ms başına kapasitesidir; 10 ise bit sayılarını toplamaktan doğan bir hatadır."
+    },
+    {
+      "q": "Tek bir snowflake makinesi bir milisaniye içinde teorik olarak en fazla kaç ID üretebilir?",
+      "options": ["1024", "2048", "32", "4096"],
+      "answer": 3,
+      "explain": "Sequence number 12 bittir: 2^12 = 4096 kombinasyon. Her yeni milisaniyede sayaç 0'a döner."
+    },
+    {
+      "q": "41 bitlik timestamp alanı yaklaşık kaç yıl yeter?",
+      "options": ["≈ 69 yıl", "≈ 35 yıl", "≈ 139 yıl", "≈ 584 yıl"],
+      "answer": 0,
+      "explain": "2^41 − 1 = 2199023255551 ms; bunu 1000, 3600, 24 ve 365'e bölünce ≈ 69 yıl çıkar. 139 yıl 42 bit için olurdu."
+    },
+    {
+      "q": "Bir snowflake ID'nin 41 bitlik timestamp bölümü ondalıkta 297616116568 çıkıyor. Twitter epoch'u (1288834974657) kullanıldığına göre, ID'nin üretildiği an Unix milisaniye olarak nedir?",
+      "options": ["991218858089", "1288834974657", "1586451091225", "297616116568"],
+      "answer": 2,
+      "explain": "Timestamp alanı epoch'tan bu yana geçen süredir; gerçek zamanı bulmak için epoch eklenir: 297616116568 + 1288834974657 = 1586451091225 (Apr 09 2020 16:51:31 UTC). İlk seçenek çıkarma yapmanın sonucudur."
+    },
+    {
+      "q": "Bir operasyon mühendisi, çalışan bir generator makinesinin machine ID'sini konfigürasyonda 'hızlıca' değiştirmek istiyor. Bölüme göre neden dikkatli olunmalı?",
+      "options": ["Machine ID değişirse timestamp sıfırlanır", "Yanlışlıkla yapılan bir değişiklik iki makineye aynı kimliği vererek ID çakışmasına yol açabilir", "Machine ID sadece sign bitini etkiler", "Machine ID değişirse ID'ler 128 bite çıkar"],
+      "answer": 1,
+      "explain": "Datacenter ve machine ID'leri startup'ta seçilir ve genelde sabit kalır; değişiklikler dikkatli inceleme ister çünkü yanlış bir değer ID çakışmasına neden olabilir. Timestamp ve sequence ise çalışma anında üretilir, machine ID'den bağımsızdır."
+    },
+    {
+      "q": "Eşzamanlılığı düşük ama onlarca yıl çalışacak bir sistem için bit bölümlerini nasıl ayarlarsın?",
+      "options": ["Sequence bitlerini artırıp timestamp bitlerini azaltırım", "Datacenter bitlerini sıfıra indiririm", "Sign bitini timestamp'e katıp sequence'ı aynı bırakırım", "Sequence bitlerini azaltıp timestamp bitlerini artırırım"],
+      "answer": 3,
+      "explain": "Wrap-up'taki section length tuning önerisi: düşük eşzamanlılık ve uzun ömür için daha az sequence, daha çok timestamp biti. İlk seçenek tam tersidir; ömrü kısaltır ve ihtiyaç duyulmayan ms başı kapasiteyi artırır."
+    },
+    {
+      "q": "Snowflake tasarımı tüm ID sunucularının aynı saate sahip olduğunu varsayar. Bu varsayım bozulursa en popüler çözüm olarak hangisi anılır?",
+      "options": ["Network Time Protocol (NTP)", "Merkle tree", "Gossip protocol", "Ticket server"],
+      "answer": 0,
+      "explain": "Wrap-up'ta clock synchronization sorunu anılır (çok çekirdek ve çok makine senaryoları); en popüler çözüm NTP'dir. Merkle tree ve gossip, key-value store bölümünün replika senkronu ve arıza tespiti araçlarıdır."
+    }
+  ],
+  "interview_tips": [
+    "Step 1'de ID'nin özelliklerini mutlaka sor: eşsiz mi, sıralı mı, her kayıtta 1 mi artar, sadece sayısal mı, uzunluk sınırı, ölçek (saniyede kaç ID). Bu cevaplar seçeneklerin hangisinin eleneceğini belirler.",
+    "Step 2'de dört seçeneği (multi-master, UUID, ticket server, snowflake) artı/eksileriyle karşılaştır ve her birini gereksinim listesine karşı test ederek snowflake'e ulaş.",
+    "Snowflake bit düzenini (1/41/5/5/12) ezbere çizebil ve her alanın neden orada olduğunu açıkla; timestamp'in en anlamlı bitlerde olmasının sıralamayı sağladığını vurgula.",
+    "Sayıları hazır tut: 2^41 − 1 ms ≈ 69 yıl, 32 DC × 32 makine, 4096 ID/ms/makine, epoch 1288834974657 (Kasım 2010).",
+    "Datacenter/machine ID'lerin startup'ta sabitlendiğini ve değişikliklerin çakışma riski taşıdığını söyle; timestamp ve sequence'ın çalışma anında üretildiğini ayırt et.",
+    "Wrap-up'ta ekstra zaman varsa: clock synchronization (çok çekirdek/çok makine, NTP), section length tuning (düşük eşzamanlılık + uzun ömür → daha çok timestamp biti), high availability (ID generator görev-kritik).",
+    "Custom epoch'u bugüne yakın seçmenin taşmayı ertelediğini ve 69 yıl sonra yeni epoch veya ID göçü gerekeceğini belirtmek detaycılık puanı kazandırır.",
+    "Tuzak: UUID'yi 'çakışabilir' diye elemek. Asıl eleme sebebi 128 bit, sayısal olmama ve zamanla artmamadır."
+  ],
+  "glossary": [
+    { "term": "auto_increment", "tr": "Veritabanının her yeni satıra otomatik artan sayı vermesi." },
+    { "term": "Primary key", "tr": "Bir tablodaki her satırı eşsiz şekilde tanımlayan anahtar." },
+    { "term": "Multi-master replication", "tr": "Birden çok veritabanının her biri ID'yi k adımla artırarak birlikte ID ürettiği yaklaşım." },
+    { "term": "UUID", "tr": "Universally unique identifier; koordinasyonsuz üretilebilen 128-bit kimlik." },
+    { "term": "Ticket server", "tr": "Tek merkezi DB'nin auto_increment'iyle herkese ID dağıtan sunucu." },
+    { "term": "Single point of failure (SPOF)", "tr": "Çökünce bağlı tüm sistemi durduran tek bileşen." },
+    { "term": "Snowflake", "tr": "64-bit ID'yi sign, timestamp, datacenter, machine ve sequence bölümlerine ayıran ID üretim yaklaşımı." },
+    { "term": "Sign bit", "tr": "En soldaki, daima 0 olan, gelecekte kullanım için ayrılmış bit." },
+    { "term": "Timestamp", "tr": "Epoch'tan beri geçen milisaniye; ID'nin 41 bitlik en anlamlı bölümü." },
+    { "term": "Epoch / custom epoch", "tr": "Zamanın sayılmaya başlandığı referans an; Twitter epoch'u 1288834974657 ms." },
+    { "term": "Datacenter ID", "tr": "Veri merkezini belirten 5 bitlik alan (32 DC)." },
+    { "term": "Machine ID", "tr": "Veri merkezindeki makineyi belirten 5 bitlik alan (DC başına 32 makine)." },
+    { "term": "Sequence number", "tr": "Aynı milisaniyede aynı makinede üretilen ID'leri ayıran, her ms sıfırlanan 12 bitlik sayaç." },
+    { "term": "Overflow", "tr": "Timestamp alanının en büyük değerini aşması; 41 bitte ≈69 yıl sonra." },
+    { "term": "Clock synchronization", "tr": "Farklı çekirdek/makinelerin saatlerinin uyumlu tutulması problemi." },
+    { "term": "NTP (Network Time Protocol)", "tr": "Bilgisayar saatlerini ağ üzerinden senkronlayan en yaygın protokol." },
+    { "term": "Section length tuning", "tr": "ID'nin bit bölümlerinin uzunluklarını ihtiyaca göre yeniden ayarlamak." },
+    { "term": "Mission-critical", "tr": "Durması tüm iş akışını durduran, yüksek erişilebilir olması gereken sistem." },
+    { "term": "Divide and conquer", "tr": "Problemi küçük parçalara bölerek çözme yaklaşımı; burada ID'yi bit bölümlerine ayırmak." }
+  ]
+}

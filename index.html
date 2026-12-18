@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ölçek Ustası</title>
+<meta name="claude:search" content="Ölçek Ustası, sistem tasarımını seviye seviye öğreten Türkçe, oyunlaştırılmış bir eğitim sitesi. Oyuncu 3B bir takımada haritasında adadan adaya ilerler; her ada load balancer, cache, consistent hashing, rate limiter, chat ve video sistemleri gibi bir konuyu animasyonlu diyagramlar, mini görevler, simülasyonlar ve sınavlarla öğretir. Gece okyanusu üzerinde yüzen low-poly adalar, XP, yıldızlar ve rütbelerle ilerleyen bir öğrenme oyunu. Serbest atölyede bileşenleri sürükleyip kendi mimarini kurar, trafik simülasyonuyla darboğaz ve tek arıza noktalarını test edersin.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/app.css">
+<link rel="stylesheet" href="css/fx.css">
+<link rel="stylesheet" href="css/fx-level.css">
+<link rel="stylesheet" href="css/fx-widgets.css">
+<link rel="stylesheet" href="css/fx-map.css">
+<link rel="stylesheet" href="css/fx-atolye.css">
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js","three/addons/OrbitControls.js":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/controls/OrbitControls.js"}}</script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#harita" aria-label="Haritaya dön">
+    <svg viewBox="0 0 40 40" width="34" height="34" aria-hidden="true"><path d="M20 3 35 11.5v17L20 37 5 28.5v-17Z" fill="#ff6b4a"/><path d="M20 3 35 11.5 20 20 5 11.5Z" fill="#ffb199"/><path d="M20 20v17L5 28.5v-17Z" fill="#c7442a"/><circle cx="20" cy="20" r="4" fill="#f4ead5"/></svg>
+    <span>Ölçek Ustası</span>
+  </a>
+  <div class="hud">
+    <a class="navlink" href="#atolye">Atölye</a>
+    <div class="rank" id="rank">Stajyer</div>
+    <div class="xpbar" title="Deneyim puanı"><i id="xpfill"></i><span id="xptext">0 XP</span></div>
+    <div class="stars-total" id="starsTotal" title="Toplam yıldız">★ 0/48</div>
+    <button class="ghost" id="menuBtn" aria-haspopup="dialog">Ayarlar</button>
+  </div>
+</header>
+
+<main id="app">
+  <section id="view-map" class="view">
+    <div class="mapwrap">
+      <div id="map3d" class="map3d" aria-label="3B seviye haritası"></div>
+      <div class="map-title">
+        <h1>Sıfırdan milyonlarca kullanıcıya: sistem tasarımı takımadası</h1>
+        <p>Her ada bir seviye. Kavramları öğren, görevi çöz, sınavı geç; bir sonraki adaya köprü kurulsun.</p>
+      </div>
+      <aside id="islandCard" class="island-card" hidden></aside>
+      <div id="hoverTag" class="hover-tag" hidden></div>
+      <div id="mapLoading" class="map-loading">Harita yükleniyor…</div>
+    </div>
+    <div class="band levels-band">
+      <div class="wrap">
+        <a class="atl-cta" href="#atolye">
+          <svg viewBox="0 0 220 120" aria-hidden="true"><path d="M30 60h50M110 60h40M110 60l40-34M110 60l40 34" stroke="#3d7c82" stroke-width="3" fill="none"/><rect x="6" y="44" width="48" height="32" rx="8" fill="#0d3b41" stroke="#f4ead5" stroke-width="2"/><rect x="80" y="44" width="48" height="32" rx="8" fill="#0d3b41" stroke="#3cc6b4" stroke-width="2"/><rect x="150" y="10" width="56" height="32" rx="8" fill="#0d3b41" stroke="#5aa9ff" stroke-width="2"/><rect x="150" y="78" width="56" height="32" rx="8" fill="#4a1a24" stroke="#ff5d73" stroke-width="2"/><circle cx="62" cy="60" r="5" fill="#ff6b4a"/><circle cx="136" cy="40" r="5" fill="#5ee6a8"/><circle cx="136" cy="82" r="5" fill="#ff5d73"/></svg>
+          <span><b>Serbest atölye</b><span>Kendi mimarini kur: bileşenleri sürükle, bağla, trafiği büyüt; darboğazları, tek arıza noktalarını ve maliyeti canlı gör. 8 görev seni bekliyor.</span></span>
+          <span class="go">Atölyeyi aç →</span>
+        </a>
+        <h2>Yolculuk</h2>
+        <div id="acts"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="view-level" class="view" hidden></section>
+  <section id="view-atolye" class="view" hidden></section>
+</main>
+
+<dialog id="settings" class="dlg">
+  <form method="dialog">
+    <h2>Ayarlar</h2>
+    <label class="row"><input type="checkbox" id="optFree"> Serbest mod: tüm adaları aç (sırayla gitmeden gez)</label>
+    <label class="row"><input type="checkbox" id="optMotion"> Animasyonları azalt</label>
+    <p class="muted">İlerlemen yalnızca bu tarayıcıda saklanır.</p>
+    <div class="btns">
+      <button type="button" class="danger" id="resetBtn">İlerlemeyi sıfırla</button>
+      <button class="primary" value="ok">Tamam</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toasts" class="toasts" aria-live="polite"></div>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

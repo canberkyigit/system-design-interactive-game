@@ -1,0 +1,1052 @@
+{
+  "id": 14,
+  "title_en": "Design YouTube",
+  "title_tr": "Video Fabrikası: Yükle, Dönüştür, Yayınla",
+  "tagline": "Bu leveli bitirdiğinde yüklenen bir videonun transcoding hattından geçip CDN üzerinden milyonlarca ekrana akışını uçtan uca tasarlayabilecek, maliyeti ve hataları yönetebileceksin.",
+  "story": "Yeni video platformu 'Kareflix'in baş mimarısın: günde 5 milyon izleyici, telefondan akıllı TV'ye kadar her ekran, her köşeden yüklenen videolar. Yatırımcılar ilk faturayı görünce dondu kaldı: sadece CDN günde 150 bin dolar yakıyor! Görevin; videoları hızlı yüklenen, her cihazda akıcı oynayan, korsana karşı korunan ve bütçeyi delmeyen bir video fabrikası kurmak. Bant aksa bile hat durmamalı, komutan!",
+  "builds_on": [
+    "ch01 cdn: Videoların izleyiciye en yakın edge sunucudan akması bu bölümün kalbi; CDN'in maliyeti ve TTL/edge mantığı 1. bölümde öğrenildi.",
+    "ch01 load-balancer + stateless-web-tier: API sunucuları stateless olduğu için yatay ölçeklenir; bir sunucu düşünce istek diğerine yönlenir.",
+    "ch01 database-replication (master/slave) ve sharding: Metadata DB sharded ve replicated; master düşünce slave terfi ettirilir.",
+    "ch01 cache-tier: Metadata cache, video metadata ve kullanıcı nesnelerini bellekte tutar.",
+    "ch01 message-queue: Completion queue ve modüller arası kuyruklar sistemi gevşek bağlı (loosely coupled) ve paralel hale getirir.",
+    "ch02 back-of-the-envelope: Günlük depolama (150TB) ve CDN maliyeti ($150.000/gün) hesapları kaba tahmin tekniğine dayanır.",
+    "ch03 4-adımlı mülakat çerçevesi: Kapsam belirleme, üst seviye tasarım, derin dalış ve toparlama adımları bu bölümde de izlenir."
+  ],
+  "concepts": [
+    {
+      "id": "scope-video-platform",
+      "name": "Requirements & scope — Video platformunda kapsamı daraltmak",
+      "explain": "Bir video platformunda yorum, beğeni, abonelik, oynatma listesi gibi onlarca özellik var; 45-60 dakikalık mülakatta hepsini tasarlamak imkânsız. Bu yüzden ilk iş soru sorup kapsamı iki çekirdeğe indirmek: video yükleme ve video izleme. Netleşen kısıtlar şunlar: mobil, web ve akıllı TV istemcileri; 5 milyon DAU; günlük ortalama 30 dakika kullanım; ciddi oranda uluslararası kullanıcı; çoğu çözünürlük ve formatın kabulü; şifreleme zorunlu; küçük-orta boy videolar ve en fazla 1GB dosya; mevcut bulut servislerinden yararlanmak serbest. Bunlardan çıkan hedefler: hızlı yükleme, akıcı akış, kalite değiştirebilme, düşük altyapı maliyeti, yüksek erişilebilirlik/ölçeklenebilirlik/güvenilirlik.",
+      "key_points": [
+        "Odak: upload + watch; diğer sosyal özellikler kapsam dışı",
+        "İstemciler: mobil uygulama, web tarayıcı, smart TV",
+        "5M DAU, günde ortalama 30 dk kullanım, uluslararası kitle",
+        "Maksimum video boyutu 1GB, şifreleme gerekli",
+        "Bulut servislerini (CDN, blob storage) kullanmak önerildi",
+        "Hedefler: hızlı upload, akıcı streaming, kalite seçimi, düşük maliyet, HA + ölçek + güvenilirlik"
+      ],
+      "analogy": "Bir lunapark tasarla dendiğinde önce 'hangi iki oyuncak şart?' diye sorarsın; dönme dolap ve hız treni seçildiyse pamuk şeker standıyla vakit kaybetmezsin.",
+      "visual": "Ekranda YouTube benzeri (özgün, isimsiz) bir uygulama arayüzü bileşen bileşen yanar: yorum, beğeni, abone ol, playlist, upload, play. Öğrenci kapsam dışı olanları sağa kaydırınca soluklaşırlar; sadece 'Upload' ve 'Play' parlak kalır. Alt kısımda soru kartları açıldıkça kısıt rozetleri (5M DAU, 1GB, şifreleme, 3 istemci) toplanır."
+    },
+    {
+      "id": "video-estimation",
+      "name": "Back-of-the-envelope — Depolama ve CDN maliyeti tahmini",
+      "explain": "Varsayımlar: 5 milyon DAU, kişi başı günde 5 video izleme, kullanıcıların %10'u günde 1 video yüklüyor, ortalama video 300MB. Buradan günlük yeni depolama ihtiyacı 5M x %10 x 300MB = 150TB çıkar. CDN tarafında bulut CDN'i dışarı aktarılan veri başına ücret alır; trafiğin tamamı ABD'den gelsin ve GB başı ortalama $0.02 olsun. Sadece video akışını sayarsak 5M x 5 video x 0.3GB x $0.02 = günde $150.000 eder. Bu rakam, tasarımın ileriki aşamalarında CDN maliyetini düşürmenin neden kritik olduğunu baştan gösterir. Varsayımlar çok olduğu için mülakatçıyla aynı sayfada olduğunu teyit etmek önemlidir.",
+      "key_points": [
+        "Günlük depolama: 5M x 0.1 x 300MB = 150TB",
+        "CDN maliyeti: 5M x 5 x 0.3GB x $0.02 = $150.000/gün",
+        "Hesap sadece video streaming'i kapsıyor (basitleştirme)",
+        "Büyük müşterilere indirim olsa da CDN maliyeti yine ciddi",
+        "Varsayımları mülakatçıyla mutlaka teyit et"
+      ],
+      "analogy": "Her gün 25 milyon kez bir kamyon dolusu film taşıttığın bir kargo şirketi düşün; taşıma ücreti kilometre değil gigabayt başına kesiliyor. Fatura gelince 'bu kadar mı?' diye sandalyeden düşersin.",
+      "visual": "İki sayaç: sol tarafta günlük olarak dolan bir depo silindiri (150TB'a ulaşınca 'Gün 1' etiketi, sonra yığılarak büyür). Sağ tarafta CDN bulutundan izleyicilere akan altın paralar; her akış parçacığı $0.02/GB'ı temsil eder ve günlük sayaç $150.000'a koşar. Öğrenci DAU, video/gün, boyut sliderlarıyla oynayıp çarpanların etkisini görmeli."
+    },
+    {
+      "id": "leverage-cloud",
+      "name": "Leverage cloud services — Her şeyi sıfırdan inşa etmemek",
+      "explain": "Mülakatçı mevcut bulut servislerini kullanmayı öneriyor; tasarımda CDN ve blob storage hazır servis olarak alınır. Gerekçe iki yönlü: Birincisi mülakat, bir teknolojinin içini anlatmaktan çok doğru işe doğru teknolojiyi seçme becerisini ölçer; kaynak videolar için 'blob storage kullanırım' demek yeterlidir, blob storage'ın iç tasarımına dalmak gereksizdir. İkincisi ölçeklenebilir bir blob storage ya da CDN kurmak son derece karmaşık ve pahalıdır; çok büyük şirketler bile bunları dışarıdan alır (bölümde bir video devinin bulut sağlayıcısı kullanması, bir sosyal ağın harici CDN kullanması örnek verilir).",
+      "key_points": [
+        "Alınan hazır servisler: CDN + blob storage",
+        "Mülakatta doğru teknolojiyi seçmek, iç detayını anlatmaktan önemli",
+        "Ölçekli CDN/blob storage kurmak çok karmaşık ve maliyetli",
+        "Dev şirketler de çoğu zaman bulut/harici CDN kullanır"
+      ],
+      "analogy": "Restoran açarken buzdolabı fabrikası kurmazsın; endüstriyel buzdolabını satın alıp mutfağın menüsüne odaklanırsın.",
+      "visual": "Bir 'Yap mı, Al mı?' terazisi: Sol kefeye 'Kendi CDN'ini kur' bloğu konunca maliyet ve süre çubukları tavana vurur; sağ kefeye 'Bulut CDN + Blob Storage' konunca hızlıca sistem çalışır hale gelir."
+    },
+    {
+      "id": "high-level-components",
+      "name": "High-level design — Client, CDN ve API servers",
+      "explain": "En üst seviyede sistem üç parçadır. Client: bilgisayar, telefon veya akıllı TV'deki uygulama. CDN: videolar burada tutulur ve oynat tuşuna basıldığında akış doğrudan CDN'den gelir. API servers: video akışı dışındaki her şey buradan geçer; öneri akışı (feed), video yükleme URL'si üretmek, metadata veritabanı ile cache'i güncellemek, kullanıcı kaydı gibi. Bu ayrım, ağır bant genişliği isteyen işi (video byte'ları) CDN'e, iş mantığını ise API katmanına verir. Mülakatçının ilgilendiği iki akış buradan doğar: video yükleme akışı ve video streaming akışı.",
+      "key_points": [
+        "Client: PC, mobil, smart TV",
+        "CDN: videoları saklar ve stream eder",
+        "API servers: streaming dışındaki her şey (feed, upload URL, metadata, signup...)",
+        "İki ana akış: upload flow ve streaming flow"
+      ],
+      "analogy": "Sinema salonu ile gişe gibi: film perdede (CDN) oynar, bilet, üyelik, program bilgisi ise gişede (API servers) halledilir.",
+      "visual": "Üç düğümlü sade bir diyagram: Client'tan CDN'e kalın mavi 'video akışı' borusu, API servers'a ince turuncu 'diğer istekler' okları. Öğrenci bir isteğe tıklayınca (ör. 'kayıt ol', 'oynat', 'öneri getir') isteğin hangi yola gittiğini görür."
+    },
+    {
+      "id": "upload-components",
+      "name": "Upload architecture — Yükleme mimarisinin bileşenleri",
+      "explain": "Yükleme tarafında daha fazla parça devreye girer. Kullanıcı isteği load balancer üzerinden API sunucularına dağıtılır. Metadata DB video bilgilerini tutar, performans ve yüksek erişilebilirlik için sharded ve replicated'dır; metadata cache ise video metadata'sı ve kullanıcı nesnelerini hızlı erişim için bellekte tutar. Original storage, ham videoların durduğu bir blob storage'dır (BLOB: tek bir varlık olarak saklanan ikili veri yığını). Transcoding servers videoyu farklı format ve bitrate'lere dönüştürür; çıktılar transcoded storage'a (yine blob storage) yazılır ve CDN'e dağıtılır. Completion queue, transcoding bitti olaylarını tutan bir mesaj kuyruğudur; completion handler ise bu kuyruktan olay çekip metadata DB ve cache'i güncelleyen worker'lardan oluşur.",
+      "key_points": [
+        "Load balancer → API servers (streaming hariç tüm istekler)",
+        "Metadata DB: sharded + replicated; Metadata cache: video metadata + user objects",
+        "Original storage ve transcoded storage: ikisi de blob storage",
+        "Transcoding servers = video encoding; MPEG, HLS gibi formatlara dönüştürür",
+        "Completion queue (mesaj kuyruğu) + completion handler (worker'lar)",
+        "CDN: transcode edilmiş videoları önbelleğe alır ve oynatırken stream eder"
+      ],
+      "analogy": "Bir fotoğraf stüdyosu: ham negatifler arşive (original storage) girer, karanlık odada (transcoding) farklı boylarda baskılar çıkar, baskılar vitrine (CDN) asılır; işi biten her baskı için bir fiş kutuya atılır (completion queue), sekreter (completion handler) fişleri alıp katalogu (metadata) günceller.",
+      "visual": "Soldan sağa akan bir fabrika bandı: User → Load balancer → API servers; ayrı bir kolda User → Original storage (kova) → Transcoding servers (dişli) → Transcoded storage (kova) → CDN (bulut). Transcoding'den aşağı inen bir ok Completion queue zarfları üretir; Completion handler worker'ları zarfları alıp Metadata DB ve Cache silindirlerine yazar. Her bileşen üzerine gelince kısa açıklama balonu çıkar."
+    },
+    {
+      "id": "upload-flow-parallel",
+      "name": "Parallel upload flows — Video yükleme ve metadata güncelleme paralel",
+      "explain": "Yükleme iki eşzamanlı süreçten oluşur. (a) Asıl videonun yüklenmesi: video original storage'a gider, transcoding sunucuları oradan çekip işlemeye başlar; iş bitince iki şey paralel olur: dönüştürülmüş dosyalar transcoded storage'a yazılır (oradan CDN'e dağıtılır) ve 'transcoding tamam' olayı completion queue'ya konur; completion handler worker'ları kuyruğu sürekli dinleyip metadata DB ve cache'i günceller; sonunda API sunucuları istemciye videonun hazır ve oynatılabilir olduğunu bildirir. (b) Metadata güncellemesi: dosya yüklenirken istemci aynı anda dosya adı, boyut, format gibi bilgileri içeren bir istek gönderir; API sunucuları metadata cache ve veritabanını günceller. Metadata; video URL'si, boyut, çözünürlük, format, kullanıcı bilgisi gibi alanları içerir.",
+      "key_points": [
+        "Flow a: original storage → transcoding → (3a) transcoded storage→CDN ve (3b) completion queue→handler→DB+cache → istemciye 'hazır' bildirimi",
+        "Flow b: yükleme sürerken metadata isteği API servers'a gider, cache+DB güncellenir",
+        "3a ve 3b adımları paralel çalışır",
+        "Paralellik toplam bekleme süresini kısaltır"
+      ],
+      "analogy": "Yeni bir kitabı matbaaya gönderirken aynı anda kütüphane kataloğuna künyesini girmek gibi; kitap basılınca raf etiketini beklemeye gerek kalmaz.",
+      "visual": "İki paralel şerit: üstte büyük video paketi bandı (Flow a), altta küçük metadata kartı (Flow b). Transcoding bitince yol ikiye çatallanır: bir kol CDN'e uçan kopyalar, diğer kol kuyruğa düşen 'DONE' zarfı. Adımlar numaralı rozetlerle (1, 2, 3a, 3a.1, 3b, 3b.1, 4) sırayla yanar."
+    },
+    {
+      "id": "streaming-vs-download",
+      "name": "Streaming vs downloading — Akış ile indirme farkı",
+      "explain": "İndirme, videonun tamamının cihazına kopyalanması demektir; izlemek için bitmesini beklersin. Streaming'de ise cihaz uzak kaynaktan sürekli küçük parçalar alır; az miktarda veri yüklenir yüklenmez oynatma başlar ve kesintisiz devam eder. Bu yüzden bir video platformunda oynat'a bastığında video hemen başlar. Videolar doğrudan CDN'den gelir ve sana en yakın edge sunucu yayını yapar, böylece gecikme çok düşük olur.",
+      "key_points": [
+        "Download: tüm dosya cihaza kopyalanır, sonra izlenir",
+        "Streaming: küçük parçalar sürekli gelir, anında oynatma",
+        "Video, en yakın CDN edge sunucusundan stream edilir → düşük gecikme"
+      ],
+      "analogy": "İndirme, bütün çorba kazanını eve taşımak; streaming ise kaşık kaşık sana servis edilen çorba; ilk kaşık hemen ağzında.",
+      "visual": "Yan yana iki oynatıcı: soldaki ilerleme çubuğu %100 dolana kadar gri ekran; sağdaki birkaç küçük parça (chunk) gelir gelmez oynamaya başlar, arkadan tampon (buffer) şeridi dolmaya devam eder. Haritada izleyiciye en yakın edge düğümü parlayıp parçaları gönderir."
+    },
+    {
+      "id": "streaming-protocols",
+      "name": "Streaming protocols — Akış protokolleri",
+      "explain": "Streaming protocol, video akışında veri aktarımını kontrol etmenin standart yoludur. Yaygın örnekler: MPEG-DASH (Dynamic Adaptive Streaming over HTTP), Apple HLS (HTTP Live Streaming), Microsoft Smooth Streaming ve Adobe HTTP Dynamic Streaming (HDS). İsimleri ezberlemek gerekmez; bunlar alan bilgisi isteyen alt seviye ayrıntılardır. Asıl önemli nokta, farklı protokollerin farklı video encoding'lerini ve oynatıcıları desteklemesi; bu yüzden kullanım senaryomuza uygun protokolü seçmemiz gerekir.",
+      "key_points": [
+        "MPEG-DASH, Apple HLS, Microsoft Smooth Streaming, Adobe HDS",
+        "Her protokol farklı encoding ve oynatıcı destekler",
+        "İsim ezberi değil, doğru protokol seçimi önemli",
+        "Live streaming'de daha düşük gecikme için farklı protokol gerekebilir"
+      ],
+      "analogy": "Farklı ülkelerin priz tipleri gibi: cihazın (oynatıcı) hangi fişi kullanıyorsa ona uygun prizi (protokol) seçmen lazım.",
+      "visual": "Bir video kaynağından dört renkli boru çıkar (DASH, HLS, Smooth, HDS); her boru belirli cihaz ikonlarına (tarayıcı, telefon, TV) bağlanır. Öğrenci bir cihazı sürükleyince uyumlu boru vurgulanır."
+    },
+    {
+      "id": "video-transcoding",
+      "name": "Video transcoding (encoding) & bitrate — Video dönüştürme",
+      "explain": "Bir cihaz videoyu kaydederken ona belirli bir format verir; başka cihazlarda akıcı oynaması için videonun uyumlu bitrate ve formatlara kodlanması gerekir. Bitrate, birim zamanda işlenen bit miktarıdır; yüksek bitrate genelde daha yüksek kalite demektir ama daha çok işlem gücü ve hızlı internet ister. Transcoding dört sebeple önemlidir: ham video çok yer kaplar (60 fps, bir saatlik HD kayıt birkaç yüz GB olabilir); birçok cihaz ve tarayıcı yalnızca belirli formatları destekler; yüksek bant genişliğine sahip kullanıcıya yüksek, düşük bant genişliğine düşük çözünürlük sunmak kaliteyi ve akıcılığı dengeler; özellikle mobilde ağ koşulları değiştiği için kalitenin otomatik veya elle değiştirilebilmesi gerekir.",
+      "key_points": [
+        "Bitrate ↑ → kalite ↑, ama işlem gücü ve bant ihtiyacı ↑",
+        "Ham video devasa: 1 saat HD @60fps ≈ birkaç yüz GB",
+        "Uyumluluk: cihazlar/tarayıcılar sınırlı format destekler",
+        "Bant genişliğine göre farklı çözünürlük sunmak",
+        "Ağ değişince kalitenin otomatik/manuel değiştirilmesi (akıcı deneyim)",
+        "Çıktı örneği: 360p, 480p, 720p, 1080p, 4k mp4 dosyaları"
+      ],
+      "analogy": "Bir romanı hem ciltli, hem cep boyu, hem sesli kitap, hem büyük puntolu baskı olarak hazırlamak gibi; okurun koşuluna en uygun versiyonu verirsin.",
+      "visual": "Tek bir ham video bloğu 'Video encodings' kutusuna girer ve beş dala ayrılır: 360p, 480p, 720p, 1080p, 4k. Altta bir bant genişliği slider'ı: izleyicinin hızı düştükçe oynatıcı daha düşük çözünürlüklü dala geçer, görüntü netliği değişir ama takılma olmaz."
+    },
+    {
+      "id": "container-codec",
+      "name": "Container & codec — Kap ve sıkıştırma algoritması",
+      "explain": "Encoding formatlarının çoğu iki parçadan oluşur. Container, video dosyasını, sesi ve metadata'yı içine koyduğun bir sepet gibidir; dosya uzantısından anlaşılır (.avi, .mov, .mp4). Codec ise videoyu kaliteyi koruyarak küçültmeyi amaçlayan sıkıştırma ve açma algoritmalarıdır; en yaygın video codec'leri H.264, VP9 ve HEVC'dir. Yani aynı .mp4 sepetinin içinde farklı codec'lerle sıkıştırılmış video olabilir.",
+      "key_points": [
+        "Container: video + ses + metadata sepeti (.avi, .mov, .mp4)",
+        "Codec: compression/decompression algoritması (H.264, VP9, HEVC)",
+        "Amaç: boyutu küçültürken kaliteyi korumak"
+      ],
+      "analogy": "Container bir bavul, codec ise kıyafetleri vakumlu poşetle sıkıştırma yöntemi; bavulun markası ile sıkıştırma tekniği ayrı şeylerdir.",
+      "visual": "Bir bavul (container, üzerinde .mp4 etiketi) açılır; içinde video şeridi, ses dalgası ve küçük metadata kartı vardır. Video şeridi bir vakum makinesinden (codec: H.264/VP9/HEVC seçilebilir) geçince küçülür."
+    },
+    {
+      "id": "dag-model",
+      "name": "DAG model — Yönlü döngüsüz çizge ile işleme hattı",
+      "explain": "Transcoding hesaplama açısından pahalı ve yavaştır; üstelik her içerik üreticisinin ihtiyacı farklıdır: kimi filigran ister, kimi kendi küçük resmini (thumbnail) yükler, kimi yüksek çözünürlük yükler kimi yüklemez. Farklı işleme hatlarını desteklemek ve yüksek paralellik sağlamak için bir soyutlama katmanı eklenir: istemci programcılar (bu işleme hattını kullanan geliştiriciler) hangi görevlerin çalışacağını kendileri tanımlar. Bunun için büyük bir sosyal ağın video motorunun kullandığına benzer bir DAG (directed acyclic graph) programlama modeli seçilir: görevler aşamalar halinde tanımlanır, sırayla ya da paralel çalışabilir. Örnek DAG'de orijinal video önce video, ses ve metadata'ya ayrılır; video kolunda inspection (bozuk/kalitesiz mi kontrolü), video encoding (farklı çözünürlük, codec, bitrate), thumbnail (kullanıcı yükler veya sistem üretir) ve watermark (videoyu tanımlayan görüntü katmanı) görevleri; ses kolunda audio encoding vardır ve sonunda hepsi assemble adımında birleşir.",
+      "key_points": [
+        "Esneklik: her üretici farklı görev zinciri tanımlayabilir",
+        "Paralellik: bağımsız düğümler aynı anda çalışır",
+        "Döngü yok: görev bağımlılıkları tek yönlü",
+        "Görevler: inspection, video encoding, thumbnail, watermark, audio encoding, assemble",
+        "Orijinal video → video / audio / metadata ayrışması"
+      ],
+      "analogy": "Bir yemek tarifindeki iş akışı: sebzeleri doğramak ile pilavı haşlamak aynı anda yapılabilir, ama tabağa koymak (assemble) ikisi de bitince olur; ve hiçbir adım kendinden öncekine geri dönmez.",
+      "visual": "Düğümler ve oklarla interaktif bir çizge: 'Original video' düğümü üç kola ayrılır (Video, Audio, Metadata). Video kolundan Inspection, Video transcoding, Thumbnail, Watermark kutuları; Audio kolundan Audio encoding; transcoding ve audio encoding okları 'Assemble' düğümünde birleşir. Oynat tuşuna basınca aynı aşamadaki düğümler eşzamanlı parlar; bağımlı düğüm, girdileri tamamlanmadan gri kalır."
+    },
+    {
+      "id": "transcoding-architecture",
+      "name": "Video transcoding architecture — Dönüştürme mimarisinin 6 bileşeni",
+      "explain": "Bulut servislerini kullanan transcoding mimarisi altı ana parçadan oluşur ve bir boru hattı gibi sıralanır: preprocessor → DAG scheduler → resource manager → task workers → encoded video (çıktı); ayrıca preprocessor ve task workers'ın kullandığı temporary storage vardır. Preprocessor videoyu parçalara ayırır ve DAG'i üretir; DAG scheduler DAG'i aşamalara bölüp görevleri kuyruğa koyar; resource manager görev ile worker'ı en verimli şekilde eşleştirir; task workers görevleri yürütür; temporary storage ara verileri tutar; encoded video ise hattın nihai çıktısıdır (ör. funny_720p.mp4).",
+      "key_points": [
+        "6 bileşen: preprocessor, DAG scheduler, resource manager, task workers, temporary storage, encoded video",
+        "Sıra: Preprocessor → DAG scheduler → Resource manager → Task workers → Encoded video",
+        "Temporary storage: preprocessor ve worker'ların ara veri deposu",
+        "Çıktı örneği: funny_720p.mp4"
+      ],
+      "analogy": "Bir otomobil fabrikası: parça kesim atölyesi (preprocessor), üretim planlama (DAG scheduler), vardiya şefi (resource manager), usta ekipler (task workers), ara depo (temporary storage) ve banttan inen araç (encoded video).",
+      "visual": "Yatay bir boru hattı; her bileşen sırayla mavi renkle vurgulanır (rehberli tur). Preprocessor ve Task workers'tan yukarıdaki Temporary storage kutusuna ince oklar çıkar. Hattın sonunda 'funny_720p.mp4' dosya ikonu belirir."
+    },
+    {
+      "id": "preprocessor-gop",
+      "name": "Preprocessor & GOP — Ön işleyici ve Group of Pictures",
+      "explain": "Preprocessor'un dört görevi vardır. 1) Video splitting: video akışı GOP (Group of Pictures) hizasına göre daha küçük parçalara bölünür; GOP belirli sırada dizilmiş bir kare grubudur, kendi başına oynatılabilen ve genelde birkaç saniye uzunluğunda bir birimdir. 2) Bazı eski mobil cihaz ya da tarayıcılar bölmeyi desteklemeyebilir; onlar için bölme işini preprocessor üstlenir. 3) DAG generation: istemci programcılarının yazdığı konfigürasyon dosyalarından DAG üretir; örneğin 'download' ve 'transcode' adlı iki görev tanımı, iki düğüm ve bir kenardan oluşan basit bir DAG'e dönüşür (download görevinin çıktısı transcode'un girdisi olur ve 'next' alanı sonraki görevi gösterir). 4) Cache data: preprocessor segmentlere ayrılmış videolar için bir önbellektir; güvenilirlik için GOP'ları ve metadata'yı temporary storage'a yazar, böylece encoding başarısız olursa kalıcı veriden yeniden deneme yapılabilir.",
+      "key_points": [
+        "GOP: belirli sırada kare grubu, bağımsız oynatılabilir, genelde birkaç saniye",
+        "Görev 1: GOP hizasında bölme",
+        "Görev 2: Bölemeyen eski istemciler için sunucu tarafında bölme",
+        "Görev 3: Config dosyalarından DAG üretimi (ör. Download → Transcode: 2 düğüm, 1 kenar)",
+        "Görev 4: GOP + metadata'yı temporary storage'a yazarak retry imkânı"
+      ],
+      "analogy": "Uzun bir diziyi bölümlere ayırmak gibi: her bölüm (GOP) tek başına izlenebilir; bir bölümün kaydı bozulursa sadece onu yeniden çekersin, bütün sezonu değil.",
+      "visual": "Uzun bir film şeridi 'Split by GOP' makasıyla GOP 1, GOP 2, ..., GOP N bloklarına kesilir. Yanda iki kod kartı (download görevi, transcode görevi) birleşerek iki düğümlü bir DAG çizer. Kesilen GOP'lar yukarıdaki 'Temporary storage' kutusuna kopyalanır; bir encoding hatası animasyonunda sistem kopyayı çekip yeniden dener."
+    },
+    {
+      "id": "dag-scheduler",
+      "name": "DAG scheduler — Çizgeyi aşamalara bölen planlayıcı",
+      "explain": "DAG scheduler, DAG çizgesini görev aşamalarına (stages) böler ve bu görevleri resource manager'daki task queue'ya koyar. Bölümdeki örnekte orijinal video ilk aşamada (Stage 1) video, audio ve metadata'ya ayrılır. İkinci aşamada (Stage 2) video kolu iki göreve ayrılır: video encoding ve thumbnail; ses kolu ise audio encoding görevini alır. Bir aşamadaki görevler birbirinden bağımsız olduğu için paralel yürütülebilir; bir sonraki aşama, bağımlı olduğu önceki görevler bittiğinde başlar.",
+      "key_points": [
+        "DAG → stages of tasks → task queue",
+        "Stage 1: video, audio, metadata",
+        "Stage 2: video encoding, thumbnail (video kolundan) + audio encoding (ses kolundan)",
+        "Aynı aşamadaki görevler paralel çalışabilir"
+      ],
+      "analogy": "Bir düğün organizasyonu planlayıcısı: önce mekân, menü ve davetiye ekipleri aynı anda başlar (aşama 1), sonra süsleme ve oturma düzeni (aşama 2) önceki işler bitince devreye girer.",
+      "visual": "Dikey kesikli çizgilerle ayrılmış Stage 1 ve Stage 2 sütunları. Original video sol tarafta; okla Stage 1'de Video/Audio/Metadata kartları belirir; Video'dan Stage 2'ye Video encoding ve Thumbnail, Audio'dan Audio encoding kartları kayar. Her kart oluşunca sağdaki 'Task queue'ya zarf olarak düşer."
+    },
+    {
+      "id": "resource-manager",
+      "name": "Resource manager — 3 kuyruk + task scheduler",
+      "explain": "Resource manager kaynak dağılımının verimliliğinden sorumludur ve üç kuyruk ile bir task scheduler içerir. Task queue çalıştırılacak görevleri tutan bir priority queue'dur. Worker queue, worker'ların kullanım (utilization) bilgisini tutan bir priority queue'dur. Running queue o anda çalışan görevleri ve onları çalıştıran worker'ları tutar. Task scheduler en uygun görev/worker çiftini seçip worker'a işi yaptırır. Çalışma sırası: scheduler task queue'dan en yüksek öncelikli görevi alır; worker queue'dan bu görev için en uygun worker'ı alır; seçilen worker'a görevi çalıştırmasını söyler; görev/worker eşleşmesini running queue'ya koyar; iş bitince kaydı running queue'dan siler.",
+      "key_points": [
+        "Task queue: priority queue (görevler)",
+        "Worker queue: priority queue (worker utilization)",
+        "Running queue: çalışan görev + worker eşleşmeleri",
+        "Task scheduler: en iyi görev/worker'ı seçer ve çalıştırır",
+        "5 adım: en yüksek öncelikli görev → en uygun worker → çalıştır → running queue'ya yaz → bitince sil"
+      ],
+      "analogy": "Bir hastane acil servisi: triyaj listesi (task queue) en acil hastayı öne alır, doktor panosu (worker queue) en müsait doktoru gösterir, başhekim (task scheduler) eşleştirir ve 'şu an tedavide' tahtasına (running queue) yazar; tedavi bitince tahtadan siler.",
+      "visual": "Sol tarafta üç kuyruk rafı (Task, Worker, Running), ortada Task scheduler robotu. Robot önce task queue'dan en parlak (yüksek öncelikli) zarfı çeker, sonra worker queue'dan en boş doluluk çubuğuna sahip worker kartını alır, ikisini birbirine zımbalar, sağdaki Task workers bölgesine (Watermark, Encoder, Thumbnail, Merger) gönderir ve zımbalı kartı running queue'ya koyar. İş bitince kart rafdan düşer."
+    },
+    {
+      "id": "task-workers-temp-storage",
+      "name": "Task workers & temporary storage — Uzman işçiler ve geçici depo",
+      "explain": "Task workers, DAG'de tanımlanan görevleri yürüten sunuculardır; farklı worker grupları farklı işler yapabilir: watermark, encoder, thumbnail, merger gibi. Temporary storage tek bir sistem değildir; hangi depolamanın kullanılacağı veri tipine, boyutuna, erişim sıklığına ve ömrüne bağlıdır. Örneğin metadata worker'lar tarafından sık okunur ve küçüktür, bu yüzden bellekte cache'lemek mantıklıdır; video ve ses verisi ise blob storage'a konur. İlgili video işlemesi tamamlandığında temporary storage'daki veri silinip yer açılır.",
+      "key_points": [
+        "Worker türleri: Watermark, Encoder, Thumbnail, Merger ...",
+        "Depolama seçimi: veri tipi, boyut, erişim sıklığı, ömür",
+        "Metadata → bellek (cache); video/ses → blob storage",
+        "İşlem bitince geçici veri serbest bırakılır"
+      ],
+      "analogy": "Bir mutfakta tezgâh üstü küçük baharat kapları (bellek) ve büyük kiler (blob storage): sık kullanılan küçük şeyler el altında, hacimli malzeme kilerde; yemek bitince tezgâh temizlenir.",
+      "visual": "Dört renkli worker adası (Watermark, Encoder, Thumbnail, Merger) görev zarflarını alıp işler. Üstte iki bölmeli geçici depo: küçük hızlı 'RAM' çekmecesi metadata kartlarını, büyük 'Blob' kovası video/ses parçalarını tutar. Video tamamlanınca iki bölme süpürülerek boşalır."
+    },
+    {
+      "id": "parallel-gop-upload",
+      "name": "Parallel & resumable upload by GOP — Parça parça paralel yükleme",
+      "explain": "Videoyu tek parça halinde yüklemek verimsizdir. Video GOP hizasında küçük parçalara bölünürse bu parçalar paralel yüklenebilir ve bir yükleme yarıda kesilirse yalnızca eksik parçalar yeniden gönderilerek hızlıca devam edilebilir (resumable upload). Bölme işi istemci tarafında yapılarak yükleme hızı artırılır. Bölmeyi desteklemeyen eski istemcilerde video tek parça olarak gönderilir ve bölme işini sunucu tarafı yapar.",
+      "key_points": [
+        "GOP parçaları paralel yüklenir → hız",
+        "Kesilen yükleme kaldığı yerden devam eder → resumable",
+        "Bölme işi istemcide yapılır",
+        "Eski istemci bölemiyorsa iş sunucuya (preprocessor) kalır"
+      ],
+      "analogy": "Taşınırken bütün eşyayı tek bir dev kamyona sığdırmaya çalışmak yerine kolileri aynı anda birkaç arabayla taşımak; bir araba bozulursa sadece onun kolilerini yeniden yollarsın.",
+      "visual": "İstemci cihazlarından (TV, laptop, telefon) Original storage kovasına GOP1, GOP2, GOP3 paketleri aynı anda uçar. Öğrenci 'ağ kesintisi' butonuna bastığında GOP2 yarıda düşer; tekrar bağlantıda sadece GOP2 yeniden gönderilir, GOP1 ve GOP3 yeşil tik ile kalır."
+    },
+    {
+      "id": "upload-centers",
+      "name": "Upload centers close to users — Kullanıcıya yakın yükleme merkezleri",
+      "explain": "Yükleme hızını artırmanın bir yolu da dünyanın farklı yerlerinde birden fazla yükleme merkezi kurmaktır. Kuzey Amerika'daki kullanıcı Kuzey Amerika merkezine, Asya'daki kullanıcı Asya merkezine yükler; bölümdeki haritada Avrupa ve Güney Amerika merkezleri de vardır. Bunu gerçekleştirmek için CDN'in kendisi yükleme merkezi olarak kullanılır; böylece veri ilk olarak kullanıcıya yakın bir noktaya kısa mesafeden gider.",
+      "key_points": [
+        "Bölgesel upload center'lar (K. Amerika, Asya, Avrupa, G. Amerika)",
+        "CDN, upload center olarak kullanılır",
+        "Kısa mesafe → daha hızlı yükleme"
+      ],
+      "analogy": "Kargoyu şehrin öbür ucundaki genel merkeze değil mahallendeki şubeye teslim etmek; gerisini şirket kendi omurgasında taşır.",
+      "visual": "2D/3D dünya haritası; kullanıcı noktaları en yakın yükleme merkezine (renkli pin) ışık çizgisiyle bağlanır. 'Tek merkez' modunda Asya'daki kullanıcının çizgisi okyanusu aşar ve yavaş ilerler; 'Bölgesel merkez' modunda kısa ve hızlıdır."
+    },
+    {
+      "id": "message-queue-decoupling",
+      "name": "Parallelism everywhere with message queues — Kuyruklarla gevşek bağlılık",
+      "explain": "Düşük gecikme için sistemi gevşek bağlı (loosely coupled) kurup paralelliği artırmak gerekir. Videonun original storage'dan CDN'e yolculuğuna bakınca zincir şöyledir: original storage → download module → encoding module → upload module → encoded storage → CDN; her adımın çıktısı bir sonrakinin girdisidir ve bu sıkı bağımlılık paralelliği zorlaştırır. Modüllerin arasına message queue'lar konunca, örneğin encoding modülü artık download modülünün çıktısını beklemek zorunda kalmaz; kuyrukta olay varsa o işleri paralel olarak yürütür.",
+      "key_points": [
+        "Önce: her modül bir öncekinin çıktısını bekler (sıkı bağ)",
+        "Sonra: modüller arasında message queue → bekleme yok, paralel tüketim",
+        "Zincir: original storage → download → encoding → upload → encoded storage → CDN",
+        "Gevşek bağlılık = bağımsız ölçeklenebilirlik + paralellik"
+      ],
+      "analogy": "Bir montaj hattında herkes elindeki parçayı doğrudan yandakine uzatırsa biri yavaşlayınca hat durur; aralara konveyör sepetleri (kuyruk) koyarsan herkes sepetten alıp kendi hızında çalışır.",
+      "visual": "Önce zincir modu: modüller birbirine kısa çubuklarla bağlı, biri yavaşlayınca arkadakiler kırmızı 'bekliyor' durumuna geçer. 'Kuyruk ekle' anahtarı açılınca aralara zarf kuyrukları belirir; encoding modülünün birden çok kopyası kuyruktan aynı anda iş çeker, throughput sayacı yükselir."
+    },
+    {
+      "id": "pre-signed-url",
+      "name": "Pre-signed upload URL — Önceden imzalanmış yükleme bağlantısı",
+      "explain": "Yalnızca yetkili kullanıcıların videoları doğru konuma yükleyebilmesi için pre-signed URL kullanılır. Akış üç adımdır: 1) İstemci API sunucularına bir HTTP isteği (POST /upload) atar ve URL'de tanımlı nesneye erişim izni veren pre-signed URL'yi ister. 2) API sunucuları pre-signed URL'yi döner. 3) İstemci videoyu bu URL'yi kullanarak doğrudan original storage'a yükler. 'Pre-signed URL' terimi Amazon S3'te kullanılır; diğer sağlayıcılar farklı isim verebilir, örneğin Microsoft Azure blob storage aynı özelliğe 'Shared Access Signature' der.",
+      "key_points": [
+        "1) POST /upload → API servers",
+        "2) API servers → pre-signed URL",
+        "3) İstemci videoyu URL ile doğrudan original storage'a yükler",
+        "URL, yalnızca belirtilen nesneye erişim izni verir",
+        "S3: pre-signed URL; Azure: Shared Access Signature"
+      ],
+      "analogy": "Otelde resepsiyonun sana sadece kendi odanı açan, süreli bir kart vermesi; kartla doğrudan odana gidersin, resepsiyon valizini taşımaz.",
+      "visual": "Üç numaralı ok animasyonu: Kullanıcı → API servers (1. POST /upload), API servers → Kullanıcı (2. imzalı bilet ikonu), Kullanıcı → Original storage (3. video paketi bileti göstererek kapıdan geçer). Bilet olmadan gönderilen paket kapıda kırmızı X ile reddedilir."
+    },
+    {
+      "id": "video-protection",
+      "name": "Protect your videos — DRM, AES şifreleme, görsel filigran",
+      "explain": "Birçok içerik üreticisi orijinal videolarının çalınmasından korktuğu için yükleme yapmaktan çekinir. Telif haklı videoları korumak için üç seçenekten biri benimsenebilir. Digital Rights Management (DRM): başlıca üç sistem Apple FairPlay, Google Widevine ve Microsoft PlayReady'dir. AES encryption: video şifrelenir ve bir yetkilendirme politikası tanımlanır; video oynatılırken çözülür, böylece sadece yetkili kullanıcılar izleyebilir. Visual watermarking: videonun üzerine onu tanımlayan bir görüntü katmanı (şirket logosu ya da adı) eklenir.",
+      "key_points": [
+        "DRM: Apple FairPlay, Google Widevine, Microsoft PlayReady",
+        "AES encryption + authorization policy: oynatmada çözülür, sadece yetkililer izler",
+        "Visual watermarking: logo/isim katmanı",
+        "Amaç: telif hakkı korunması, üreticinin güveni"
+      ],
+      "analogy": "Değerli bir tabloyu sergilemek: DRM müzenin bilet ve turnike sistemi, AES camlı kasa (anahtarı olan açar), filigran ise tablonun köşesine kazınmış sahibinin imzası.",
+      "visual": "Bir video karesi üç koruma kalkanından geçer: DRM kalkanı (üç logo yerine nötr rozet), AES kilidi (yetkisiz oynatıcıda karıncalanma, yetkili oynatıcıda net görüntü), köşede yarı saydam logo filigranı. Öğrenci her kalkanı aç/kapa yapıp 'korsan' karakterinin neyi elde ettiğini görür."
+    },
+    {
+      "id": "long-tail-cost",
+      "name": "Cost-saving with long-tail distribution — Uzun kuyruk ile CDN tasarrufu",
+      "explain": "CDN küresel hızlı teslimat için hayati ama özellikle veri büyüdükçe çok pahalı. Araştırmalar video akışlarının long-tail (uzun kuyruk) dağılımına uyduğunu gösterir: az sayıda popüler video çok sık izlenir, çok sayıda video ise az izlenir ya da hiç izlenmez. Bu gözlemden dört optimizasyon çıkar: 1) Yalnızca en popüler videoları CDN'den, diğerlerini yüksek kapasiteli depolamaya sahip kendi video sunucularımızdan servis et. 2) Az popüler içerik için çok sayıda encoded versiyon saklamaya gerek yok; kısa videolar talep geldiğinde (on-demand) encode edilebilir. 3) Bazı videolar sadece belirli bölgelerde popülerdir; onları diğer bölgelere dağıtmaya gerek yok. 4) Büyük yayın şirketleri gibi kendi CDN'ini kur ve internet servis sağlayıcılarıyla (ISP) ortaklık yap; ISP'ler kullanıcılara yakın olduğundan izleme deneyimi iyileşir ve bant genişliği ücretleri düşer, ama bu dev bir projedir. Tüm bu optimizasyonlar popülerlik, erişim örüntüsü ve video boyutuna dayanır; önce geçmiş izleme verisini analiz etmek şarttır.",
+      "key_points": [
+        "Long-tail: az video çok izlenir, çoğu video az/hiç izlenmez",
+        "Popüler → CDN; diğerleri → video servers",
+        "Az popüler içerik: daha az encoded versiyon; kısa videolar on-demand encode",
+        "Bölgesel popüler video sadece o bölgeye dağıtılır",
+        "Kendi CDN'ini kurup ISP'lerle ortaklık: büyük şirketler için mantıklı, dev proje",
+        "Önce tarihsel izleme örüntüsünü analiz et"
+      ],
+      "analogy": "Bir kitapçı en çok satan 20 kitabı vitrinde ve kasa yanında tutar (CDN); geri kalan binlerce kitap arka depoda (video servers) bekler, biri isterse getirilir.",
+      "visual": "Bir histogram: x ekseninde popülerlik sırasına göre videolar, y ekseninde izlenme; başta yüksek bir tepe, sonra uzun ince bir kuyruk. Öğrenci dikey bir eşik çizgisini sürükler: solundaki videolar CDN bulutuna, sağındakiler video sunucusu rafına uçar. Üstte günlük maliyet ve ortalama başlatma gecikmesi göstergeleri anlık değişir."
+    },
+    {
+      "id": "error-handling",
+      "name": "Error handling — Kurtarılabilir ve kurtarılamaz hatalar",
+      "explain": "Büyük ölçekli sistemde hatalar kaçınılmazdır; hataya dayanıklı olmak için hataları zarifçe karşılayıp hızla toparlanmak gerekir. İki tür hata vardır. Recoverable error (ör. bir video segmentinin transcode edilememesi): işlemi birkaç kez yeniden dene; hâlâ başarısızsa ve sistem bunun düzelmeyeceğine karar verirse istemciye uygun hata kodu dön. Non-recoverable error (ör. bozuk video formatı): videoyla ilgili çalışan görevleri durdur ve istemciye uygun hata kodu dön. Bileşen bazlı oyun kitabı: upload hatası → birkaç kez retry; split hatası → eski istemci GOP'a bölemiyorsa videonun tamamı sunucuya gönderilir ve bölme sunucuda yapılır; transcoding hatası → retry; preprocessor hatası → DAG'i yeniden üret; DAG scheduler hatası → görevi yeniden planla; resource manager kuyruğu çöktü → replica kullan; task worker çöktü → görevi yeni bir worker'da tekrar dene; API server çöktü → stateless oldukları için istek başka sunucuya yönlenir; metadata cache çöktü → veri birden çok kez replike, diğer düğümlerden oku ve yeni cache sunucusu ayağa kaldır; metadata DB: master çökerse bir slave master'a terfi eder, slave çökerse okumalar başka slave'e gider ve yerine yeni sunucu kurulur.",
+      "key_points": [
+        "Recoverable → birkaç retry, olmazsa hata kodu",
+        "Non-recoverable → ilgili görevleri durdur, hata kodu",
+        "Upload/transcoding → retry; Split → sunucu tarafında böl",
+        "Preprocessor → DAG'i yeniden üret; DAG scheduler → yeniden planla",
+        "Resource manager queue down → replica; Task worker down → yeni worker'da retry",
+        "API server down → stateless, başka sunucu; Cache down → replika + yeni node",
+        "DB master down → slave terfi; DB slave down → diğer slave + yeni sunucu"
+      ],
+      "analogy": "Bir hava yolu operasyon el kitabı: rötar olursa bekle-tekrar dene (recoverable), uçak teknik olarak uçuşa elverişsizse seferi iptal edip yolcuya resmî bildirim yap (non-recoverable); her arıza türü için kitapta hazır bir sayfa vardır.",
+      "visual": "Mimari diyagramda rastgele bileşenler kırmızı yanıp söner (ör. 'Task worker down'). Öğrenci doğru kurtarma kartını (retry, replica, promote slave, regenerate DAG...) sürükleyip bileşene bırakır; doğruysa bileşen yeşile döner ve akış devam eder."
+    },
+    {
+      "id": "wrap-up-extras",
+      "name": "Wrap-up topics — API/DB ölçekleme, live streaming, video takedown",
+      "explain": "Mülakat sonunda zaman kalırsa ek konular açılabilir. API katmanını ölçeklemek kolaydır çünkü sunucular stateless'tır, yatay ölçeklenir. Veritabanı için replication ve sharding konuşulabilir. Live streaming, bir videonun gerçek zamanlı kaydedilip yayınlanmasıdır; bizim sistem buna özel tasarlanmadı ama ikisi de upload, encoding ve streaming gerektirir. Farklar: canlı yayının gecikme gereksinimi daha sıkıdır, yani gecikme çok daha düşük olmalıdır (bu yüzden farklı bir streaming protocol gerekebilir); küçük veri parçaları zaten gerçek zamanlı işlendiğinden paralellik gereksinimi daha düşüktür; hata yönetimi farklıdır ve uzun süren hata yönetimi kabul edilemez. Video takedown: telif ihlali, müstehcenlik veya diğer yasa dışı içerik kaldırılmalıdır; bir kısmı yükleme sırasında sistemce yakalanır, bir kısmı kullanıcı şikâyetiyle (flagging) bulunur.",
+      "key_points": [
+        "Stateless API tier → kolay yatay ölçek",
+        "DB: replication + sharding",
+        "Live streaming: daha sıkı gecikme, farklı protokol olasılığı",
+        "Live streaming: daha düşük paralellik ihtiyacı",
+        "Live streaming: yavaş hata yönetimi kabul edilemez",
+        "Takedown: upload sırasında tespit veya user flagging"
+      ],
+      "analogy": "Kayıtlı dizi ile canlı maç yayını: ikisi de çekilir, kurgulanır ve yayınlanır; ama canlı maçta 'sonra düzeltiriz' lüksü yoktur.",
+      "visual": "İki sekmeli karşılaştırma panosu: 'VOD' ve 'Live'. Gecikme, paralellik ve hata toleransı göstergeleri sekme değiştikçe kayar. Altta bir 'bayrak' ikonu: kullanıcı bir videoyu işaretleyince video moderasyon kutusuna düşer ve kaldırılır."
+    }
+  ],
+  "flows": [
+    {
+      "name": "Upload flow a — Asıl videonun yüklenmesi",
+      "steps": [
+        "1. İstemci videoyu Original storage'a (blob storage) yükler.",
+        "2. Transcoding servers videoyu Original storage'dan çeker ve transcoding'e başlar.",
+        "3a. Transcoding bitince dönüştürülmüş dosyalar Transcoded storage'a gönderilir.",
+        "3a.1. Transcoded storage'daki videolar CDN'e dağıtılır.",
+        "3b. (3a ile paralel) Transcoding tamamlandı olayı Completion queue'ya konur.",
+        "3b.1. Completion handler worker'ları kuyruktan olayları sürekli çeker.",
+        "3b.1.a/b. Completion handler Metadata DB'yi ve Metadata cache'i günceller.",
+        "4. API servers istemciye videonun başarıyla yüklendiğini ve yayına hazır olduğunu bildirir."
+      ]
+    },
+    {
+      "name": "Upload flow b — Metadata güncelleme",
+      "steps": [
+        "1. Dosya Original storage'a yüklenirken istemci paralel olarak bir metadata isteği gönderir (dosya adı, boyut, format vb.).",
+        "2. İstek Load balancer üzerinden API servers'a ulaşır.",
+        "3. API servers Metadata cache'i ve Metadata DB'yi günceller."
+      ]
+    },
+    {
+      "name": "Streaming flow — Video izleme",
+      "steps": [
+        "1. Kullanıcı istemcide oynat tuşuna basar.",
+        "2. İstemci seçilen streaming protocol ile videoyu doğrudan CDN'den ister.",
+        "3. Kullanıcıya en yakın CDN edge sunucusu videoyu küçük parçalar halinde stream eder.",
+        "4. İstemci az miktarda veri gelince oynatmaya başlar, kalan parçaları akış sürerken alır."
+      ]
+    },
+    {
+      "name": "Transcoding pipeline — Video transcoding mimarisi",
+      "steps": [
+        "1. Preprocessor videoyu GOP hizasında böler (eski istemciler için bölme burada yapılır), config dosyalarından DAG üretir, GOP ve metadata'yı Temporary storage'a yazar.",
+        "2. DAG scheduler DAG'i aşamalara böler (Stage 1: video/audio/metadata; Stage 2: video encoding, thumbnail, audio encoding) ve görevleri Resource manager'ın task queue'suna koyar.",
+        "3. Resource manager'daki Task scheduler task queue'dan en yüksek öncelikli görevi alır.",
+        "4. Task scheduler worker queue'dan en uygun worker'ı seçer.",
+        "5. Task scheduler seçilen Task worker'a görevi çalıştırmasını söyler ve görev/worker bilgisini Running queue'ya koyar.",
+        "6. Task worker görevi yürütür (ara veriler Temporary storage'da); iş bitince Running queue'dan kayıt silinir.",
+        "7. Çıktı Encoded video olarak üretilir (ör. funny_720p.mp4); Temporary storage'daki veriler serbest bırakılır."
+      ]
+    },
+    {
+      "name": "Pre-signed URL ile güvenli yükleme",
+      "steps": [
+        "1. İstemci API servers'a POST /upload isteği atar.",
+        "2. API servers belirli nesneye erişim izni veren pre-signed URL'yi döner.",
+        "3. İstemci videoyu bu URL ile doğrudan Original storage'a yükler."
+      ]
+    },
+    {
+      "name": "Original storage'dan CDN'e (message queue ile)",
+      "steps": [
+        "1. Original storage'daki segmentler için olay Message queue'ya düşer; Download module olayları alıp segmentleri indirir.",
+        "2. Download module çıktısı bir Message queue'ya yazılır; Encoding module kuyruktaki işleri paralel tüketir.",
+        "3. Encoding module çıktısı bir Message queue'ya; Upload module encoded videoları alır.",
+        "4. Upload module çıktısı bir Message queue üzerinden Encoded storage'a gider.",
+        "5. Encoded storage'dan videolar CDN'e yüklenir."
+      ]
+    }
+  ],
+  "numbers": [
+    {
+      "label": "Aylık aktif kullanıcı (2020 istatistiği)",
+      "value": "2 milyar",
+      "note": "Gerçek dünyadaki ölçeğin büyüklüğünü hissettirir; tasarım ise 5M DAU ile yapılır."
+    },
+    {
+      "label": "Günlük izlenen video (2020)",
+      "value": "5 milyar",
+      "note": "Okuma (izleme) trafiğinin devasa olduğunu gösterir."
+    },
+    {
+      "label": "ABD'li yetişkinlerde kullanım oranı",
+      "value": "%73",
+      "note": "Platformun yaygınlığı."
+    },
+    {
+      "label": "İçerik üretici sayısı",
+      "value": "50 milyon",
+      "note": "Yükleme tarafının da çok büyük olduğunu gösterir."
+    },
+    {
+      "label": "2019 reklam geliri",
+      "value": "$15.1 milyar (2018'e göre %36 artış)",
+      "note": "Sistemin çok para kazandırdığını, güvenilirliğin kritik olduğunu gösterir."
+    },
+    {
+      "label": "Mobil internet trafiğindeki pay",
+      "value": "%37",
+      "note": "Bant genişliği ve CDN maliyetinin önemini vurgular."
+    },
+    {
+      "label": "Desteklenen dil sayısı",
+      "value": "80",
+      "note": "Küresel kitle → uluslararası kullanıcı ve CDN ihtiyacı."
+    },
+    {
+      "label": "Mülakat süresi",
+      "value": "45 veya 60 dakika",
+      "note": "Her şeyi tasarlamak imkânsız; kapsamı daraltmak şart."
+    },
+    {
+      "label": "Günlük aktif kullanıcı (tasarım varsayımı)",
+      "value": "5 milyon DAU",
+      "note": "Tüm tahminlerin tabanı."
+    },
+    {
+      "label": "Ortalama günlük kullanım süresi",
+      "value": "30 dakika",
+      "note": "Kapsam sorusunun cevabı; yoğun izleme trafiği."
+    },
+    {
+      "label": "Kişi başı günlük izlenen video",
+      "value": "5 video",
+      "note": "CDN maliyet formülündeki çarpan."
+    },
+    {
+      "label": "Yükleme yapan kullanıcı oranı",
+      "value": "%10, günde 1 video",
+      "note": "Günlük depolama formülündeki çarpan."
+    },
+    {
+      "label": "Ortalama video boyutu",
+      "value": "300 MB (0.3 GB)",
+      "note": "Hem depolama hem CDN hesabında kullanılır."
+    },
+    {
+      "label": "Maksimum video boyutu",
+      "value": "1 GB",
+      "note": "Küçük ve orta boy videolara odak."
+    },
+    {
+      "label": "Günlük yeni depolama ihtiyacı",
+      "value": "5M x 10% x 300MB = 150 TB/gün",
+      "note": "Blob storage kullanımının gerekçesi."
+    },
+    {
+      "label": "CDN birim maliyeti (varsayım)",
+      "value": "$0.02 / GB (trafiğin %100'ü ABD'den)",
+      "note": "Bulut CDN, dışarı aktarılan veri başına ücretlendirir."
+    },
+    {
+      "label": "Günlük CDN maliyeti",
+      "value": "5M x 5 x 0.3GB x $0.02 = $150.000/gün",
+      "note": "Maliyet optimizasyonlarının (long-tail) motivasyonu."
+    },
+    {
+      "label": "Ham HD video boyutu",
+      "value": "1 saat, 60 fps HD ≈ birkaç yüz GB",
+      "note": "Transcoding/sıkıştırmanın neden şart olduğunu gösterir."
+    },
+    {
+      "label": "Örnek encoding çıktıları",
+      "value": "360p, 480p, 720p, 1080p, 4k (.mp4)",
+      "note": "Farklı cihaz ve bant genişliği için çoklu versiyon."
+    },
+    {
+      "label": "Resource manager yapısı",
+      "value": "3 kuyruk + 1 task scheduler",
+      "note": "Task queue, worker queue, running queue."
+    },
+    {
+      "label": "Transcoding mimarisi bileşen sayısı",
+      "value": "6",
+      "note": "Preprocessor, DAG scheduler, resource manager, task workers, temporary storage, encoded video."
+    },
+    {
+      "label": "Örnek basit DAG",
+      "value": "2 düğüm, 1 kenar (Download → Transcode)",
+      "note": "Config dosyalarından DAG üretimini gösterir."
+    }
+  ],
+  "tradeoffs": [
+    {
+      "topic": "Her şeyi kendin mi inşa edersin, bulut servisi mi kullanırsın?",
+      "options": [
+        {
+          "name": "Kendi blob storage / CDN'ini kur",
+          "pros": [
+            "Tam kontrol",
+            "Çok büyük ölçekte (ISP ortaklığıyla) bant ücretlerini düşürebilir"
+          ],
+          "cons": [
+            "Son derece karmaşık ve pahalı",
+            "Mülakat süresinde gereksiz detay",
+            "Devler bile çoğu zaman yapmıyor"
+          ]
+        },
+        {
+          "name": "Bulut CDN + blob storage kullan",
+          "pros": [
+            "Hızlı devreye alma",
+            "Ölçek ve güvenilirlik hazır",
+            "Mülakatta doğru teknoloji seçimine odaklanırsın"
+          ],
+          "cons": [
+            "CDN veri transfer ücreti yüksek ($150K/gün tahmini)"
+          ]
+        }
+      ],
+      "verdict": "Çoğu şirket ve mülakat için bulut servisleri kullan. Kendi CDN'ini kurup ISP'lerle ortaklık yapmak ancak çok büyük yayın şirketleri için mantıklı bir maliyet optimizasyonudur."
+    },
+    {
+      "topic": "Downloading vs streaming",
+      "options": [
+        {
+          "name": "Download",
+          "pros": [
+            "Dosya tamamen cihazda, sonra çevrimdışı izlenebilir"
+          ],
+          "cons": [
+            "Tamamı inmeden izlenemez",
+            "Bekleme süresi uzun"
+          ]
+        },
+        {
+          "name": "Streaming",
+          "pros": [
+            "Anında oynatma",
+            "Kesintisiz izleme",
+            "Ağa göre kalite değiştirme imkânı"
+          ],
+          "cons": [
+            "Sürekli bağlantı gerekir",
+            "Doğru streaming protocol seçimi gerekir"
+          ]
+        }
+      ],
+      "verdict": "Video platformunda izleme deneyimi için streaming; videolar en yakın CDN edge'inden akar."
+    },
+    {
+      "topic": "Modüller arası sıkı bağ mı, message queue mu?",
+      "options": [
+        {
+          "name": "Doğrudan zincir (her modül öncekini bekler)",
+          "pros": [
+            "Basit",
+            "Az bileşen"
+          ],
+          "cons": [
+            "Paralellik zor",
+            "Bir modül yavaşlarsa tüm hat bekler"
+          ]
+        },
+        {
+          "name": "Modüller arasında message queue",
+          "pros": [
+            "Gevşek bağlılık",
+            "Modüller bağımsız ve paralel çalışır",
+            "Düşük gecikme"
+          ],
+          "cons": [
+            "Daha fazla bileşen ve operasyon yükü"
+          ]
+        }
+      ],
+      "verdict": "Yüksek paralellik ve düşük gecikme hedefleniyorsa modüller arasına kuyruk koy."
+    },
+    {
+      "topic": "Tüm videoları CDN'den mi sunmalı?",
+      "options": [
+        {
+          "name": "Her şeyi CDN'den sun",
+          "pros": [
+            "Her video için düşük gecikme",
+            "Basit yönlendirme"
+          ],
+          "cons": [
+            "Çok pahalı; az izlenen milyonlarca video için boşa para"
+          ]
+        },
+        {
+          "name": "Sadece popüler videolar CDN'den, diğerleri video sunucularından",
+          "pros": [
+            "Long-tail sayesinde büyük tasarruf",
+            "Popüler içerikte yine hızlı"
+          ],
+          "cons": [
+            "Az izlenen videolarda gecikme artabilir",
+            "Popülerlik analizi gerekir"
+          ]
+        }
+      ],
+      "verdict": "Geçmiş izleme örüntüsünü analiz et; popüler içerik CDN'e, uzun kuyruk kendi yüksek kapasiteli sunucularına. Bölgesel popülerliği ve on-demand encoding'i de ekle."
+    },
+    {
+      "topic": "Video bölme işi istemcide mi, sunucuda mı?",
+      "options": [
+        {
+          "name": "İstemci GOP'a böler",
+          "pros": [
+            "Paralel ve resumable yükleme",
+            "Daha hızlı upload"
+          ],
+          "cons": [
+            "Eski cihaz/tarayıcılar desteklemeyebilir"
+          ]
+        },
+        {
+          "name": "Sunucu (preprocessor) böler",
+          "pros": [
+            "Her istemciyle çalışır"
+          ],
+          "cons": [
+            "Tüm video tek parça gelir, yükleme yavaş ve kesintiye hassas"
+          ]
+        }
+      ],
+      "verdict": "Mümkünse istemcide böl; bölemeyen eski istemciler için preprocessor sunucu tarafında böler (split hatasının çözümü de budur)."
+    },
+    {
+      "topic": "Video koruma seçenekleri",
+      "options": [
+        {
+          "name": "DRM (FairPlay, Widevine, PlayReady)",
+          "pros": [
+            "Yerleşik platform korumaları"
+          ],
+          "cons": [
+            "Platforma göre farklı sistemler"
+          ]
+        },
+        {
+          "name": "AES encryption + authorization policy",
+          "pros": [
+            "Sadece yetkili kullanıcılar çözebilir"
+          ],
+          "cons": [
+            "Oynatmada çözme ve yetki yönetimi gerekir"
+          ]
+        },
+        {
+          "name": "Visual watermarking",
+          "pros": [
+            "Basit; sahipliği görünür kılar"
+          ],
+          "cons": [
+            "İzlemeyi engellemez, sadece kaynağı gösterir"
+          ]
+        }
+      ],
+      "verdict": "Bölüm bu üç seçenekten birinin benimsenebileceğini söyler; ihtiyaca (erişim kontrolü mü, sahiplik izi mi) göre seç."
+    },
+    {
+      "topic": "Live streaming vs on-demand",
+      "options": [
+        {
+          "name": "On-demand (bu bölümün tasarımı)",
+          "pros": [
+            "Yüksek paralellikle transcode",
+            "Retry'a zaman var"
+          ],
+          "cons": [
+            "Gerçek zamanlı değil"
+          ]
+        },
+        {
+          "name": "Live streaming",
+          "pros": [
+            "Gerçek zamanlı yayın"
+          ],
+          "cons": [
+            "Daha sıkı gecikme, farklı protokol gerekebilir",
+            "Uzun süren hata yönetimi kabul edilemez"
+          ]
+        }
+      ],
+      "verdict": "İkisi de upload, encoding, streaming ister; canlı yayında gecikme ve hızlı hata yönetimi öne çıkar, paralellik ihtiyacı azalır."
+    }
+  ],
+  "simulation": {
+    "title": "Kareflix Kontrol Odası: Fabrika ve Fatura",
+    "goal": "İki fazı da geç: FAZ 1'de 10 dakikalık oyun süresinde yüklenen en az 40 videoyu 'hazır' durumuna getir, ortalama 'yükleme→hazır' süresi 60 oyun-saniyesinin altında olsun, kurtarılamaz (bozuk) videoların %100'ünü doğru şekilde durdurup hata kodu dön ve hiçbir görev 'yetim' (running queue'da sahipsiz) kalmasın. FAZ 2'de günlük CDN faturasını $150.000'dan en az %50 düşürürken ortalama video başlatma gecikmesini 1.5 saniyenin altında tut. Her iki faz başarılıysa 3 yıldız; bir faz başarılı + diğerinde 2 hedeften biri tutulduysa 2 yıldız.",
+    "mechanic": "FAZ 1 – Transcoding Fabrikası (2D canvas, soldan sağa boru hattı). Ekranın solunda kullanıcı avatarları belirip video yükler. Oyuncu kontrolleri: (a) 'İstemci tarafı GOP bölme' anahtarı (açıkken video GOP parçaları paralel yüklenir ve kesintide sadece eksik GOP tekrar gider; bazı 'eski istemci' avatarları bölemez, onların videosu tek parça gelir ve preprocessor böler); (b) 'Pre-signed URL' anahtarı (kapalıyken her 10 yüklemeden biri 'yetkisiz' saldırgan olabilir ve depoya sızar, puan kaybettirir); (c) worker havuzu panelinde 5 worker tipi için slider: Encoder, Thumbnail, Watermark, AudioEncoder, Merger (toplam compute bütçesi 20 worker); (d) 'Modüller arası message queue' anahtarı (download→encoding→upload modülleri); (e) olay kartları geldiğinde (ör. 'Task worker down', 'Resource manager queue down', 'Metadata DB master down', 'Bozuk video formatı', 'Segment transcode hatası') oyuncunun doğru aksiyonu seçmesi gereken kart paneli. Her tick'te: preprocessor yeni videoyu DAG'e çevirir; DAG scheduler görevleri task queue'ya iter; task scheduler en yüksek öncelikli görevi ve en boş uygun worker'ı eşleştirir, running queue'ya yazar; worker iş süresince meşgul görünür; aynı aşamadaki görevler paralel ilerler; tüm görevler bitince Assemble → Transcoded storage → CDN animasyonu ve completion queue'ya zarf düşer; completion handler zarfı alınca metadata güncellenir ve video 'HAZIR' rozetini alır. Başarısızlık görünümü: kuyruk çubukları kırmızıya döner, worker'lar boşta beklerken görev birikir, bozuk videoya retry yapılırsa worker'lar boşa döner ve 'boşa harcanan compute' sayacı artar. FAZ 2 – Uzun Kuyruk Faturası (bar chart + dünya haritası). 1000 videoluk katalog Zipf dağılımında popülerliğe sahip. Oyuncu kontrolleri: 'CDN eşiği' slider'ı (ilk K video CDN'den, kalanı video servers'tan), 'Az popülerler için encoding versiyon sayısı' (5→2), 'Kısa videoları on-demand encode et' anahtarı, 'Bölgesel dağıtım' anahtarı (bölgesel popüler videoları sadece kendi bölgesindeki CDN'e it), 'Kendi CDN'i + ISP ortaklığı' butonu (açılış maliyeti yüksek, sadece ölçek seviyesi 'dev' ise kâra geçer). Her tick bir 'saat'tir; günlük 25M izlenme saatlere dağıtılır; maliyet ve gecikme göstergeleri güncellenir.",
+    "params": "FAZ 1: video_arrival_rate=1 video / 8 oyun-saniyesi; video boyutu 50–1000MB (maks 1GB, üstü reddedilir); GOP süresi ~2 sn, GOP sayısı = ceil(video_süresi/2); old_client_ratio=0.2; malformed_ratio=0.05; segment_transcode_fail_prob=0.08; max_retry=3; worker_budget=20; görev süreleri: inspection 2s, video_encoding (çözünürlük başına) 6s, thumbnail 1s, watermark 2s, audio_encoding 2s, assemble 2s; message_queue kapalıyken modül başına bekleme cezası = önceki modülün tamamlanma süresi. FAZ 2: DAU=5,000,000; videos_per_user=5; avg_size_gb=0.3; cdn_price_per_gb=0.02 (bölümdeki varsayım); video_server_price_per_gb=0.005 (OYUN VARSAYIMI, bölümde yok); cdn_startup_latency=0.3s; video_server_startup_latency=2.5s (oyun varsayımı); zipf_s=1.0; catalog=1000; regional_video_ratio=0.3; own_cdn_fixed_cost=$60.000/gün, own_cdn_price_per_gb=0.004 (oyun varsayımları).",
+    "logic": "FAZ 1 DAG (her video için): stage1 = [split_video, split_audio, split_metadata]; stage2 = [inspection(video), encode_360p, encode_480p, encode_720p, encode_1080p, encode_4k, thumbnail(video), watermark(video, opsiyonel: üretici istediyse), audio_encoding(audio)]; final = assemble(tüm video encoding + audio_encoding). Bir görev, tüm ebeveynleri DONE olunca READY olur ve task_queue'ya eklenir (priority = video yaşı + görev kritiği; assemble en yüksek). Task scheduler döngüsü (her tick): while task_queue not empty and uygun boş worker var: t = task_queue.pop_max(); w = worker_queue.pop_min_utilization(type=t.type); w.run(t); running_queue.add((t,w)); görev bitince running_queue.remove((t,w)); worker_queue.push(w). Hata kuralları: segment transcode hatası recoverable → retry_count<3 ise aynı görevi yeniden kuyruğa koy; 3 kez başarısızsa videoyu FAILED yap ve istemciye hata kodu göster. Malformed video (inspection adımında tespit) non-recoverable → o videonun tüm READY/RUNNING görevlerini iptal et, running_queue'dan çıkar, hata kodu dön; oyuncu 'retry' seçerse ceza. Olay kartı doğru cevapları: Upload error→retry; Split video error→videoyu bütün olarak sunucuya gönder, sunucuda böl; Transcoding error→retry; Preprocessor error→DAG'i yeniden üret; DAG scheduler error→görevi yeniden planla; Resource manager queue down→replica'ya geç; Task worker down→görevi yeni worker'da tekrar dene; API server down→trafiği başka stateless sunucuya yönlendir; Metadata cache down→replika node'dan oku + yeni cache sunucusu başlat; DB master down→bir slave'i master'a terfi et; DB slave down→başka slave'den oku + yeni sunucu ekle. Upload: GOP modu açıksa video k parçaya bölünür, parçalar paralel gider (süre = max(parça süreleri)); kesinti olayı tek bir parçayı düşürür, sadece o parça yeniden gönderilir. GOP kapalıysa süre = toplam boyut/bant, kesintide baştan. Pre-signed akış: POST /upload → URL → doğrudan original storage. Upload flow b: video yüklenirken metadata isteği API servers → cache+DB (paralel, yükleme süresine eklenmez). Video HAZIR olduğu an = completion handler'ın DB+cache güncellemesi + API servers'ın istemciye bildirimi. FAZ 2: views_i = 25,000,000 * (1/i^s) / H(N,s) (i=1..1000 popülerlik sırası); gb_i = views_i * 0.3; CDN maliyeti = sum_{i<=K} gb_i * 0.02; video server maliyeti = sum_{i>K} gb_i * 0.005; K=1000 (her şey CDN) iken toplam tam olarak 5M*5*0.3*0.02 = $150.000 olmalı (kalibrasyon testi). Ortalama gecikme = sum(views_i * latency(i))/sum(views_i). Bölgesel anahtar açıkken regional_video_ratio oranındaki videoların CDN trafiği sadece kendi bölgesine yansır (bu videolar için CDN depolama/dağıtım kopyası azalır; oyunda CDN kalemi %15 indirim olarak modellenir — oyun varsayımı). On-demand: K'nın dışında kalan kısa videolar için encoded versiyon depolama ücreti sıfırlanır, ilk izlemede +1s gecikme. Kendi CDN + ISP: own_cdn_fixed + sum(gb)*0.004, gecikme 0.2s. Kazanma kontrolü gün sonunda yapılır.",
+    "teaches": [
+      "upload-components",
+      "upload-flow-parallel",
+      "dag-model",
+      "transcoding-architecture",
+      "preprocessor-gop",
+      "dag-scheduler",
+      "resource-manager",
+      "task-workers-temp-storage",
+      "parallel-gop-upload",
+      "message-queue-decoupling",
+      "pre-signed-url",
+      "long-tail-cost",
+      "error-handling",
+      "video-estimation"
+    ],
+    "three_d": "FAZ 2 için dönen bir 3D dünya küresi (Three.js): kıtalarda yükleme merkezleri ve CDN edge düğümleri ışıyan kuleler olarak durur; popüler videolar parlak altın parçacıklar halinde tüm edge'lere yayılır, bölgesel videolar sadece kendi kıtasındaki kuleye gider, long-tail videolar ise merkezdeki 'video sunucusu' bloğundan ince gri ışınlarla gelir. Küre etrafında dönen bir halka günlük maliyeti renk koduyla (yeşil→kırmızı) gösterir. FAZ 1 için isteğe bağlı izometrik 3D fabrika: preprocessor makası, DAG scheduler planlama masası, üç raflı resource manager ve konveyörle bağlı worker adaları."
+  },
+  "mini_interactions": [
+    {
+      "concept": "upload-flow-parallel",
+      "type": "drag-order",
+      "spec": "Karışık 7 kartı doğru sıraya diz (3a ve 3b aynı satırda paralel slotlara konur). Doğru sıra: (1) Video original storage'a yüklenir. (2) Transcoding servers videoyu original storage'dan çekip dönüştürmeye başlar. (3a) Dönüştürülmüş videolar transcoded storage'a gönderilir ‖ (3b) Tamamlanma olayı completion queue'ya konur. (3a.1) Transcoded videolar CDN'e dağıtılır ‖ (3b.1) Completion handler worker'ları kuyruktan olay çeker ve metadata DB + cache'i günceller. (4) API servers istemciye videonun yayına hazır olduğunu bildirir. Ek kontrol sorusu: 'Metadata isteği (Flow b) ne zaman gönderilir?' Doğru: dosya yüklenirken, paralel olarak."
+    },
+    {
+      "concept": "high-level-components",
+      "type": "sort-into-buckets",
+      "spec": "İki kova: 'CDN' ve 'API servers'. Sürüklenecek kartlar ve doğru kovaları: Video izleme akışı → CDN; Öneri feed'i → API servers; Video yükleme URL'si üretme → API servers; Metadata DB ve cache güncelleme → API servers; Kullanıcı kaydı (signup) → API servers; Transcode edilmiş videoları önbelleğe alma → CDN; En yakın edge sunucudan yayın → CDN."
+    },
+    {
+      "concept": "video-estimation",
+      "type": "calculator",
+      "spec": "Sliderlar: DAU (varsayılan 5.000.000), yükleme yapan oranı (varsayılan %10), video başına boyut (varsayılan 300MB), kişi başı izleme (varsayılan 5), CDN fiyatı $/GB (varsayılan 0.02). Formüller: günlük depolama = DAU x oran x boyut → varsayılanlarda 150TB; günlük CDN maliyeti = DAU x izleme x (boyut/1000 GB) x fiyat → varsayılanlarda $150.000. Öğrenciye önce tahmin ettir (çoktan seçmeli: $15.000 / $150.000 / $1.500.000 / $50.000; doğru $150.000), sonra slider ile doğrulat. Ek: 'CDN eşiği %20' seçildiğinde long-tail sayesinde maliyetin nasıl düştüğünü gösteren önizleme."
+    },
+    {
+      "concept": "resource-manager",
+      "type": "step-animation",
+      "spec": "5 adımlı adım adım animasyon; öğrenci her adımda 'İleri'ye basar ve bir sonraki adımı tahmin etmek için 3 seçenekten birini seçer. Adımlar: (1) Task scheduler task queue'dan EN YÜKSEK ÖNCELİKLİ görevi alır (yanlış seçenek: ilk gelen görev). (2) Worker queue'dan en UYGUN worker'ı alır (utilization en düşük, uygun tipte). (3) Seçilen worker'a görevi çalıştırmasını söyler. (4) Görev/worker eşleşmesini running queue'ya koyar. (5) İş bitince kaydı running queue'dan kaldırır. Örnek veri: task queue = [thumbnail p2, encode_1080p p5, audio_encoding p3]; worker queue = [Encoder-A %80, Encoder-B %20, Thumbnail-A %10]; doğru seçim: encode_1080p → Encoder-B."
+    },
+    {
+      "concept": "error-handling",
+      "type": "sort-into-buckets",
+      "spec": "Bölüm 1: İki kova 'Recoverable (retry)' ve 'Non-recoverable (durdur + hata kodu)'. Kartlar: Video segmenti transcode edilemedi → Recoverable; Bozuk (malformed) video formatı → Non-recoverable; Upload ağ hatası → Recoverable. Bölüm 2: Eşleştirme. Arıza → çözüm: Upload error → birkaç kez retry; Split video error → tüm videoyu sunucuya gönder, sunucuda böl; Transcoding error → retry; Preprocessor error → DAG'i yeniden üret; DAG scheduler error → görevi yeniden planla; Resource manager queue down → replica kullan; Task worker down → görevi yeni worker'da tekrar dene; API server down → başka API sunucusuna yönlen (stateless); Metadata cache down → diğer replika node + yeni cache sunucusu; DB master down → slave'i master'a terfi et; DB slave down → başka slave'den oku + yeni sunucu."
+    },
+    {
+      "concept": "long-tail-cost",
+      "type": "toggle",
+      "spec": "Dört maliyet optimizasyonu anahtarı ve 'gerçek mi?' testi. Öğrenciye 6 öneri gösterilir, bölümde geçenleri açması istenir. Doğru (bölümde var): Popüler videoları CDN'den, diğerlerini video sunucularından sun; Az popüler içerik için daha az encoded versiyon, kısa videoları on-demand encode et; Bölgesel popüler videoları sadece o bölgeye dağıt; Kendi CDN'ini kur ve ISP'lerle ortaklık yap. Yanlış (çeldirici): Tüm videoları sadece 4k olarak sakla; Az izlenen videoları otomatik sil. Açılan her doğru anahtar maliyet çubuğunu düşüren bir animasyon tetikler; altta 'Önce tarihsel izleme örüntüsünü analiz et' uyarısı belirir."
+    }
+  ],
+  "quiz": [
+    {
+      "q": "Mülakatta tahmin istendi: 5M DAU, kullanıcıların %10'u günde 1 video yüklüyor, ortalama video 300MB. Günlük yeni depolama ihtiyacı nedir?",
+      "options": [
+        "15 TB",
+        "1.5 PB",
+        "150 TB",
+        "1.5 TB"
+      ],
+      "answer": 2,
+      "explain": "5.000.000 x 0.1 = 500.000 video; 500.000 x 300MB = 150.000.000 MB = 150TB. 1.5 PB, %10 çarpanını unutup tüm kullanıcıların yüklediğini varsaymak gibi bir hatanın sonucudur."
+    },
+    {
+      "q": "5M DAU, kişi başı 5 video, video başına 0.3GB ve CDN fiyatı $0.02/GB ise yalnızca video akışı için günlük CDN maliyeti yaklaşık ne olur?",
+      "options": [
+        "$150.000",
+        "$15.000",
+        "$30.000",
+        "$1.500.000"
+      ],
+      "answer": 0,
+      "explain": "5M × 5 × 0.3GB = 7.5M GB; × $0.02 = $150.000/gün. $30.000, kişi başı 5 izlemeyi unutup 5M × 0.3GB × $0.02 hesaplamaktan çıkar; $15.000 ve $1.500.000 ise birim/sıfır kaydırma hatalarıdır. Bölümdeki formül her izlemeyi 0.3GB dışa aktarım sayar."
+    },
+    {
+      "q": "Bir kullanıcı 'kayıt ol' butonuna basıyor, başka biri bir videoyu oynatıyor. Bu iki istek hangi bileşenlere gider?",
+      "options": [
+        "İkisi de CDN'e",
+        "Kayıt CDN'e, oynatma API sunucularına",
+        "İkisi de API sunucularına",
+        "Kayıt API sunucularına, oynatma doğrudan CDN'e"
+      ],
+      "answer": 3,
+      "explain": "Üst seviye tasarımda video streaming dışındaki her şey (signup, feed, upload URL, metadata) API servers üzerinden geçer; oynatma ise doğrudan CDN'den akar. Oynatmanın API sunucularından geçtiğini düşünmek yaygın bir yanılgıdır; ağır video trafiği CDN'e bırakılır."
+    },
+    {
+      "q": "Video transcoding tamamlandığında hangi iki adım paralel çalışır?",
+      "options": [
+        "Videonun original storage'a yüklenmesi ve metadata güncellenmesi",
+        "Transcoded videoların transcoded storage'a gönderilmesi ve tamamlanma olayının completion queue'ya konması",
+        "CDN'den streaming ve istemciye bildirim",
+        "Pre-signed URL alınması ve DAG üretimi"
+      ],
+      "answer": 1,
+      "explain": "Transcoding bitince 3a (transcoded storage → CDN) ve 3b (completion queue → completion handler → metadata DB/cache) paralel yürür. İlk seçenek de bir paralellik içerir ama o, Flow a ile Flow b'nin (yükleme ve metadata isteği) eşzamanlılığıdır, transcoding sonrası adımlar değil."
+    },
+    {
+      "q": "Container ile codec arasındaki fark hangisinde doğru verilmiştir?",
+      "options": [
+        "Container sıkıştırma algoritmasıdır (H.264); codec dosya uzantısıdır (.mp4)",
+        "İkisi de aynı şeydir, sadece farklı isimlendirmedir",
+        "Container video, ses ve metadata'yı taşıyan sepettir (.mp4, .mov); codec kaliteyi koruyarak boyutu küçülten sıkıştırma/açma algoritmasıdır (H.264, VP9, HEVC)",
+        "Codec yalnızca ses için, container yalnızca video için kullanılır"
+      ],
+      "answer": 2,
+      "explain": "Container dosyanın kabıdır ve uzantıdan anlaşılır; codec ise sıkıştırma ve açma algoritmasıdır. İlk seçenek tanımları ters çevirdiği için tuzaktır."
+    },
+    {
+      "q": "Bazı içerik üreticileri filigran istiyor, bazıları kendi thumbnail'ını yüklüyor, bazıları yüksek çözünürlük yüklemiyor. Bu farklı işleme ihtiyaçlarını yüksek paralellikle desteklemek için bölüm hangi modeli önerir?",
+      "options": [
+        "DAG (directed acyclic graph) programlama modeli",
+        "Her video için tek bir monolitik transcoding betiği",
+        "Round-robin load balancing",
+        "Leader election ile tek bir transcoding sunucusu"
+      ],
+      "answer": 0,
+      "explain": "DAG modeli görevleri aşamalar halinde tanımlar; bağımsız görevler paralel, bağımlı olanlar sıralı çalışır ve istemci programcıları hangi görevlerin çalışacağını kendisi tanımlar. Monolitik betik esneklik ve paralellik sağlamaz."
+    },
+    {
+      "q": "Resource manager'daki worker queue neyi tutar?",
+      "options": [
+        "Çalıştırılacak görevleri öncelik sırasıyla",
+        "Şu anda çalışan görev/worker eşleşmelerini",
+        "Tamamlanmış encoded videoları",
+        "Worker'ların kullanım (utilization) bilgisini tutan bir priority queue"
+      ],
+      "answer": 3,
+      "explain": "Worker queue worker utilization bilgisini öncelik sırasıyla tutar; task scheduler en uygun worker'ı buradan seçer. Görevleri tutan task queue, çalışan eşleşmeleri tutan ise running queue'dur; ilk iki seçenek bu kuyruklarla karıştırma tuzağıdır."
+    },
+    {
+      "q": "Transcoding sırasında bir encoding görevi çöktü. Sistemin baştan videoyu yeniden bölmeden tekrar deneyebilmesini sağlayan nedir?",
+      "options": [
+        "CDN'in videoyu önbelleğe almış olması",
+        "Preprocessor'ın GOP'ları ve metadata'yı temporary storage'a kaydetmesi",
+        "Completion queue'nun olayı saklaması",
+        "Pre-signed URL'nin geçerliliğini koruması"
+      ],
+      "answer": 1,
+      "explain": "Preprocessor, güvenilirlik için bölünmüş GOP'ları ve metadata'yı temporary storage'a yazar; encoding başarısız olursa bu kalıcı veri retry için kullanılır. Completion queue yalnızca tamamlanma olaylarını taşır, ara video parçalarını değil."
+    },
+    {
+      "q": "Asya'daki içerik üreticileri yüklemelerin çok yavaş olduğundan şikâyet ediyor. Bölümde yükleme hızını artırmak için önerilen iki optimizasyon hangisidir?",
+      "options": [
+        "Videoyu GOP hizasında parçalayıp paralel/resumable yüklemek ve CDN'i bölgesel upload center olarak kullanmak",
+        "Maksimum dosya boyutunu 10GB'a çıkarmak ve tek merkezde toplamak",
+        "Tüm videoları önce 4k'ya transcode edip sonra yüklemek",
+        "Metadata isteğini yüklemeden sonra seri göndermek"
+      ],
+      "answer": 0,
+      "explain": "Bölüm, GOP'a bölerek paralel ve kaldığı yerden devam eden yüklemeyi ve kullanıcıya yakın upload center'ları (CDN ile) önerir. Metadata isteğini seri yapmak tam tersine süreyi uzatır; bölümde metadata isteği yüklemeyle paralel gönderilir."
+    },
+    {
+      "q": "Encoding modülü sürekli download modülünün işini bitirmesini bekliyor ve hat tıkanıyor. Bölümdeki çözüm nedir?",
+      "options": [
+        "Download ve encoding modüllerini tek sunucuda birleştirmek",
+        "Encoding'i istemci tarafına taşımak",
+        "Modüller arasına message queue koyarak sistemi gevşek bağlı yapmak; encoding modülü kuyruktaki işleri paralel yürütür",
+        "Download modülüne daha yüksek öncelik vermek"
+      ],
+      "answer": 2,
+      "explain": "Message queue eklenince encoding modülü artık download çıktısını beklemez; kuyrukta olay oldukça işleri paralel tüketir. Modülleri birleştirmek bağımlılığı ortadan kaldırmaz, paralelliği daha da azaltır."
+    },
+    {
+      "q": "Pre-signed URL akışının doğru sırası hangisidir?",
+      "options": [
+        "İstemci videoyu storage'a yükler → API sunucusu URL'yi imzalar → istemci URL'yi alır",
+        "İstemci API sunucularına POST /upload atar → API sunucuları pre-signed URL döner → istemci videoyu bu URL ile original storage'a yükler",
+        "API sunucuları videoyu istemciden alır → storage'a imzalı olarak yazar → istemciye URL döner",
+        "CDN istemciye URL verir → istemci API sunucularına yükler → API sunucuları storage'a aktarır"
+      ],
+      "answer": 1,
+      "explain": "Önce yetki (URL) alınır, sonra video doğrudan depoya bu URL ile yüklenir; böylece yalnızca yetkili kullanıcılar doğru konuma yükleyebilir. Üçüncü seçenekte video API sunucularından geçer; bu akışta video byte'ları API sunucularından geçmez."
+    },
+    {
+      "q": "Inspection adımında bir videonun formatının bozuk (malformed) olduğu anlaşıldı. Bölüme göre doğru davranış nedir?",
+      "options": [
+        "Görevi farklı bir worker'da 3 kez daha denemek",
+        "DAG'i yeniden üretip tekrar başlamak",
+        "Videoyu CDN'e yine de dağıtmak",
+        "Videoyla ilgili çalışan görevleri durdurmak ve istemciye uygun hata kodunu dönmek"
+      ],
+      "answer": 3,
+      "explain": "Bozuk format non-recoverable bir hatadır; retry anlamsızdır, ilgili görevler durdurulur ve hata kodu döner. Retry, segment transcode hatası gibi recoverable hatalar içindir; ilk seçenek bu iki sınıfı karıştırır."
+    }
+  ],
+  "interview_tips": [
+    "Önce kapsamı daralt: özellikler (upload + watch), istemciler, DAU, günlük süre, uluslararası kullanım, çözünürlük/format, şifreleme, maksimum dosya boyutu ve bulut servisi kullanımını sor.",
+    "Tahminlerin çok varsayıma dayandığını söyle ve mülakatçıyla teyitleş; 150TB/gün depolama ve $150.000/gün CDN maliyetini hesapla ve maliyeti derin dalışta ele alacağını belirt.",
+    "Blob storage ve CDN'in iç tasarımına girme; 'hazır bulut servisi kullanırım' demek yeterli ve doğru tercih.",
+    "Üst seviyede üç bileşeni (client, CDN, API servers) ve iki akışı (upload, streaming) net ayır.",
+    "Upload akışında iki paralel süreci (video yükleme ve metadata güncelleme) ve transcoding sonrası 3a/3b paralelliğini vurgula.",
+    "Streaming protocol isimlerini ezberlemek gerekmez; farklı protokollerin farklı encoding ve oynatıcı desteklediğini ve doğru seçimin önemli olduğunu söyle.",
+    "Derin dalışta transcoding'in neden gerekli olduğunu (depolama, uyumluluk, bant genişliğine göre kalite, değişen ağ) ve DAG modelinin esneklik + paralellik sağladığını anlat.",
+    "Transcoding mimarisinin 6 bileşenini ve resource manager'ın 3 kuyruk + scheduler çalışma mantığını adım adım açıkla.",
+    "Optimizasyonları üç başlıkta topla: hız (GOP ile paralel upload, bölgesel upload center, message queue ile paralellik), güvenlik (pre-signed URL; DRM/AES/watermark), maliyet (long-tail tabanlı CDN stratejileri).",
+    "Maliyet optimizasyonlarından önce tarihsel izleme örüntüsünü analiz etmek gerektiğini belirt.",
+    "Hata yönetiminde recoverable/non-recoverable ayrımını ve bileşen bazlı oyun kitabını (retry, replica, DAG yeniden üretimi, slave terfisi) say.",
+    "Toparlamada: stateless API katmanının yatay ölçeklenmesi, DB replication/sharding, live streaming farkları (gecikme, paralellik, hata yönetimi) ve video takedown (yükleme sırasında tespit veya kullanıcı bildirimi).",
+    "Sık hata: video byte'larını API sunucularından geçirmek veya her videoyu CDN'den sunmayı varsayılan kabul edip maliyeti hiç konuşmamak."
+  ],
+  "glossary": [
+    {
+      "term": "CDN (Content Delivery Network)",
+      "tr": "İçeriği kullanıcıya en yakın edge sunucudan dağıtan, coğrafi olarak yayılmış önbellek ağı; veri çıkışı başına ücretlendirilir."
+    },
+    {
+      "term": "Blob storage",
+      "tr": "İkili büyük nesneleri (BLOB) tek varlık olarak saklayan depolama; orijinal ve transcode edilmiş videolar burada durur."
+    },
+    {
+      "term": "BLOB (Binary Large Object)",
+      "tr": "Tek bir varlık olarak saklanan ikili veri yığını."
+    },
+    {
+      "term": "Metadata DB",
+      "tr": "Video URL'si, boyut, çözünürlük, format, kullanıcı bilgisi gibi verileri tutan; sharded ve replicated veritabanı."
+    },
+    {
+      "term": "Metadata cache",
+      "tr": "Video metadata'sı ve kullanıcı nesnelerinin hızlı erişim için tutulduğu önbellek."
+    },
+    {
+      "term": "Transcoding / Encoding",
+      "tr": "Videoyu farklı cihaz ve bant genişlikleri için başka format, çözünürlük ve bitrate'lere dönüştürme."
+    },
+    {
+      "term": "Bitrate",
+      "tr": "Birim zamanda işlenen bit miktarı; yüksekse kalite ve kaynak ihtiyacı artar."
+    },
+    {
+      "term": "Container",
+      "tr": "Video, ses ve metadata'yı içeren dosya kabı (.avi, .mov, .mp4)."
+    },
+    {
+      "term": "Codec",
+      "tr": "Kaliteyi koruyarak boyutu küçülten sıkıştırma/açma algoritması (H.264, VP9, HEVC)."
+    },
+    {
+      "term": "Streaming protocol",
+      "tr": "Video akışında veri aktarımını kontrol eden standart (MPEG-DASH, HLS, Smooth Streaming, HDS)."
+    },
+    {
+      "term": "MPEG-DASH",
+      "tr": "Dynamic Adaptive Streaming over HTTP; HTTP üzerinden uyarlanabilir akış standardı."
+    },
+    {
+      "term": "HLS",
+      "tr": "HTTP Live Streaming; Apple'ın akış protokolü."
+    },
+    {
+      "term": "DAG (Directed Acyclic Graph)",
+      "tr": "Yönlü ve döngüsüz çizge; görevleri sıralı veya paralel çalışacak aşamalar halinde tanımlar."
+    },
+    {
+      "term": "GOP (Group of Pictures)",
+      "tr": "Belirli sırada dizilmiş, bağımsız oynatılabilen, genelde birkaç saniyelik kare grubu."
+    },
+    {
+      "term": "Preprocessor",
+      "tr": "Videoyu GOP'lara bölen, DAG üreten ve ara verileri temporary storage'a yazan ön işleyici."
+    },
+    {
+      "term": "DAG scheduler",
+      "tr": "DAG'i görev aşamalarına bölüp task queue'ya koyan bileşen."
+    },
+    {
+      "term": "Resource manager",
+      "tr": "Task queue, worker queue, running queue ve task scheduler ile görev-worker eşleştirmesini yöneten bileşen."
+    },
+    {
+      "term": "Task worker",
+      "tr": "DAG'deki görevleri (encoder, thumbnail, watermark, merger...) çalıştıran sunucu."
+    },
+    {
+      "term": "Temporary storage",
+      "tr": "İşleme sırasında metadata (bellekte) ve video/ses (blob storage) ara verilerini tutan, iş bitince boşaltılan depo."
+    },
+    {
+      "term": "Completion queue",
+      "tr": "Transcoding tamamlanma olaylarını tutan mesaj kuyruğu."
+    },
+    {
+      "term": "Completion handler",
+      "tr": "Completion queue'dan olay çekip metadata DB ve cache'i güncelleyen worker'lar."
+    },
+    {
+      "term": "Pre-signed URL",
+      "tr": "Belirli bir nesneye erişim izni veren, önceden imzalanmış yükleme bağlantısı (S3 terimi)."
+    },
+    {
+      "term": "Shared Access Signature",
+      "tr": "Azure blob storage'da pre-signed URL'nin karşılığı."
+    },
+    {
+      "term": "DRM (Digital Rights Management)",
+      "tr": "Dijital hak yönetimi; FairPlay, Widevine, PlayReady başlıca sistemler."
+    },
+    {
+      "term": "AES encryption",
+      "tr": "Videonun şifrelenip yetkilendirme politikasıyla yalnızca yetkili oynatmada çözülmesi."
+    },
+    {
+      "term": "Watermark",
+      "tr": "Videonun üzerine eklenen, onu tanımlayan görüntü katmanı (logo, şirket adı)."
+    },
+    {
+      "term": "Long-tail distribution",
+      "tr": "Az sayıda öğenin çok, çok sayıda öğenin az talep gördüğü dağılım."
+    },
+    {
+      "term": "ISP (Internet Service Provider)",
+      "tr": "İnternet servis sağlayıcısı; kullanıcıya yakın olduğu için CDN ortaklığında avantaj sağlar."
+    },
+    {
+      "term": "Recoverable / Non-recoverable error",
+      "tr": "Yeniden denemeyle düzelebilen hata / düzelmeyen ve görevlerin durdurulmasını gerektiren hata."
+    },
+    {
+      "term": "Live streaming",
+      "tr": "Videonun gerçek zamanlı kaydedilip yayınlanması."
+    },
+    {
+      "term": "Video takedown",
+      "tr": "Telif ihlali veya yasa dışı içeriğin yükleme sırasında ya da kullanıcı şikâyetiyle kaldırılması."
+    },
+    {
+      "term": "Resumable upload",
+      "tr": "Kesilen yüklemenin baştan değil kaldığı yerden devam etmesi."
+    }
+  ]
+}

@@ -1,0 +1,731 @@
+{
+  "id": 3,
+  "title_en": "A Framework for System Design Interviews",
+  "title_tr": "Mülakat Arenası: 4 Adımlık Savaş Planı",
+  "tagline": "Bu level'ın sonunda belirsiz bir 'X'i tasarla' sorusunu 45 dakikada 4 adımlık bir çerçeveyle, doğru sorular sorup mülakatçıyla takım arkadaşı gibi çalışarak çözebileceksin.",
+  "story": "Hayalindeki şirket Bulutkent'in yerinde mülakat gününe davet edildin; programda gözün bir satıra takılıyor: 'Sistem Tasarımı — 45 dakika'. Karşında Baş Mimar Defne, tahtada tek bir cümle: 'Bir news feed sistemi tasarla.' Acele edip cevaba atlamak kolay, ama bu arenada puanı hız değil; doğru sorular, net varsayımlar, iş birliği ve zaman yönetimi kazandırır. Saat çalışıyor, mimar!",
+  "builds_on": [
+    "ch01: load balancer, web server, cache, CDN, message queue, veritabanı — Adım 2'deki kutu diyagramlarının yapı taşları bunlar.",
+    "ch02: back-of-the-envelope estimation — Adım 2'de taslağın ölçeğe uyup uymadığını kontrol etmek için kullanılır; Adım 3'te kıdemli adaylar için kaynak tahminleri gündeme gelir.",
+    "ch01: ölçekleme bir yinelemedir — Adım 4'teki 'bir sonraki ölçek eğrisi' (1M → 10M kullanıcı) sorusu bu fikrin mülakattaki karşılığı."
+  ],
+  "concepts": [
+    {
+      "id": "interview-purpose",
+      "name": "Purpose of the system design interview — Mülakatın gerçek amacı",
+      "explain": "'Popüler bir ürünü tasarla' gibi bir soru ilk duyuşta korkutucu ve fazla geniş gelir: yüzlerce mühendisin yıllarca emek verdiği bir sistemi bir saatte kurman beklenmez ve gerçekten de kimse bunu beklemez. Bu mülakat aslında iki meslektaşın bulanık bir problemi masaya yatırıp birlikte makul bir çözüme yürüdüğü gündelik mühendislik işinin küçük bir provasıdır. Açık uçludur; 'doğru cevap' diye bir şey yoktur. Puanı çizdiğin son diyagram değil, oraya nasıl vardığın getirir: seçimlerini gerekçelendirmen, itirazlara savunma ya da düzeltmeyle cevap vermen ve geri bildirimi yapıcı biçimde tasarıma katman.",
+      "key_points": [
+        "Gerçek hayattaki iş birliğinin simülasyonu",
+        "Tek doğru veya mükemmel cevap yok",
+        "Süreç > nihai tasarım",
+        "Kararlarını savun, geri bildirime açık ol"
+      ],
+      "analogy": "Bir caz jam session'ı gibi: notaları ezberden çalmak değil, karşındaki müzisyeni dinleyip ona uyum sağlayarak birlikte bir parça çıkarmak puanlanır.",
+      "visual": "Tahtanın iki yanında iki karakter (aday ve mülakatçı); ortada bir bulut şeklinde 'belirsiz problem'. Diyalog baloncukları gidip geldikçe bulut netleşip kutu diyagramına dönüşür. Fark edilmesi gereken: netleşme, konuşmanın sonucu."
+    },
+    {
+      "id": "interviewer-signals",
+      "name": "Interviewer signals — Mülakatçının aradığı sinyaller",
+      "explain": "Mülakatçının derdi seni doğru tartabilmektir; oturum kötü geçer ve yeterli veri toplayamazsa 'karar verilemedi' diye yazmak zorunda kalır, bu da en istemediği sonuçtur. Bu yüzden yalnızca teknik bilgine değil; birlikte çalışma biçimine, zaman baskısı altındaki sakinliğine ve belirsizliği adım adım nasıl açtığına da bakar. İyi soru sorabilmek ayrı bir beceri olarak özellikle izlenir. Sessizce kusursuz bir diyagram çizmek, değerlendirilecek çok az iz bırakır.",
+      "key_points": [
+        "İş birliği (collaboration)",
+        "Baskı altında çalışabilme",
+        "Belirsizliği yapıcı şekilde çözme",
+        "İyi soru sorabilme — özellikle aranır",
+        "Sinyal yoksa değerlendirme 'kararsız' kalır"
+      ],
+      "analogy": "Bir dedektif sınavı gibi: suçluyu bulmak kadar, ipuçlarını nasıl topladığın ve tanıklara hangi soruları sorduğun da notlanır.",
+      "visual": "Ekranın üstünde dört sinyal göstergesi (İş birliği, Baskı yönetimi, Belirsizlik çözme, Soru sorma). Oyuncunun her hareketi ilgili göstergeyi dolduran ışık parçacıkları üretir."
+    },
+    {
+      "id": "red-flags",
+      "name": "Red flags — Kırmızı bayraklar (over-engineering, dar görüşlülük, inatçılık)",
+      "explain": "Mülakatçı sadece artı puan toplamaz, uyarı işaretlerini de not eder. Başı çeken uyarı over-engineering'dir: 'temiz ve şık' bir mimari uğruna maliyet ve karmaşıklık hesabını atlamak. Gereğinden karmaşık sistemlerin bakım, hata ayıklama ve operasyon yükü zamanla üst üste biner; birçok şirket bu faturayı pahalıya öder, bu yüzden mülakatta bu eğilimi sergilemek istemezsin. Tek bir fikre saplanmak (dar görüşlülük) ve geri bildirime direnmek (inatçılık) da aynı listededir; gereksinimleri anlamadan çözüme koşmak ise en bilinen uyarı işaretlerinden biridir.",
+      "key_points": [
+        "Over-engineering: trade-off'ları yok sayıp gereğinden karmaşık tasarım",
+        "Karmaşıklığın maliyeti zamanla katlanır",
+        "Narrow-mindedness (dar görüşlülük)",
+        "Stubbornness (inatçılık, geri bildirime kapalılık)",
+        "Gereksinimleri anlamadan cevaba atlamak"
+      ],
+      "analogy": "Mahalle bakkalı için uzay üssü inşa etmek gibi: teknik olarak etkileyici ama bakımı, maliyeti ve karmaşası işletmeyi batırır.",
+      "visual": "Oyuncu gereksiz bileşen ekledikçe (ör. küçük ölçek için 5 katmanlı cache) diyagramın altındaki 'maliyet zinciri' bileşik faizle büyüyen kırmızı bir grafik çizer ve sahada kırmızı bayrak dalgalanır."
+    },
+    {
+      "id": "step1-scope",
+      "name": "Step 1: Understand the problem and establish design scope — Problemi anla, kapsamı belirle",
+      "explain": "İlk adımda çözüme atlamak yerine yavaşla, derin düşün ve gereksinimleri ile varsayımları netleştiren sorular sor. Sınıfta her soruya ilk parmak kaldıran 'hızlı cevapçı' öğrenci gibi davranmak burada puan getirmez; mülakat bir bilgi yarışması değildir ve gereksinimleri anlamadan cevap vermek büyük bir kırmızı bayraktır. Mühendisler zor problemleri çözmeye ve nihai tasarıma koşmaya bayılır ama bu, yanlış sistemi tasarlamaya götürür. Soru sorduğunda mülakatçı ya doğrudan cevap verir ya da 'sen varsay' der; ikinci durumda varsayımını tahtaya yaz, sonra lazım olacak. Başlangıç soruları: hangi özellikler yapılacak, kaç kullanıcı var, şirket 3 ay / 6 ay / 1 yıl içinde ne kadar büyümeyi bekliyor, teknoloji yığını nedir ve tasarımı basitleştirecek mevcut servisler var mı?",
+      "key_points": [
+        "Hemen çözüme atlama; önce soru sor",
+        "Hızlı cevap bonus puan getirmez",
+        "Mülakatçı 'varsay' derse varsayımı yaz",
+        "Sorular: özellikler, kullanıcı sayısı, 3/6/12 ay ölçek beklentisi, tech stack ve yeniden kullanılabilir servisler",
+        "Önerilen süre: 3–10 dakika"
+      ],
+      "analogy": "Terziye gidip ölçü vermeden takım elbise istemek gibi: terzi ne kadar usta olursa olsun, yanlış bedende harika bir ceket dikersin.",
+      "visual": "Sis kaplı bir harita; her doğru soru haritanın bir bölgesindeki sisi dağıtır (özellikler, kullanıcı, ölçek, teknoloji). Varsayımlar tahtaya iğnelenen yapışkan notlar olarak belirir. Çözüme erken atlayan oyuncunun önünde sis içinde yanlış bir bina yükselir."
+    },
+    {
+      "id": "newsfeed-clarification",
+      "name": "Clarification example: news feed — Örnek gereksinim diyaloğu",
+      "explain": "News feed tasarlaman istendiğinde netleştirici sorular gereksinimleri adım adım ortaya çıkarır. Örnek diyalogda şu bilgiler netleşir: ürün hem mobil hem web; en önemli özellikler gönderi paylaşmak ve arkadaşların akışını görmek; akış (basitlik için) ters kronolojik sırada, yani ağırlıklı sıralama yok; bir kullanıcının en fazla 5000 arkadaşı olabilir; trafik 10 milyon DAU; akış resim ve video gibi medya dosyalarını da içerebilir. Ağırlıklı sıralama sorusu önemlidir: yakın arkadaşların gönderileri bir gruptan gelenlerden daha önemli sayılabilir, bu da tasarımı değiştirir.",
+      "key_points": [
+        "Platform: mobil + web",
+        "Ana özellikler: gönderi paylaş + arkadaşların akışını gör",
+        "Sıralama: ters kronolojik (ağırlıksız)",
+        "Arkadaş limiti: 5000",
+        "Trafik: 10 milyon DAU",
+        "İçerik: metin + resim + video"
+      ],
+      "analogy": "Düğün organizatörünün ilk görüşmesi gibi: kaç davetli, kapalı mı açık mı, müzik canlı mı DJ mi — cevaplar geldikçe organizasyonun şekli belirlenir.",
+      "visual": "Soru kartları destesi; oyuncu bir kart oynadıkça mülakatçı avatarı cevabı söyler ve cevap 'Gereksinim Panosu'na bir rozet olarak çakılır (Mobil+Web, Post+Feed, Ters kronolojik, 5000 arkadaş, 10M DAU, Medya)."
+    },
+    {
+      "id": "step2-high-level",
+      "name": "Step 2: Propose high-level design and get buy-in — Üst seviye tasarım ve onay",
+      "explain": "Bu adımda üst seviye bir tasarım geliştirip mülakatçıyla üzerinde mutabakata varmayı hedeflersin; süreç boyunca onunla birlikte çalışmak çok değerlidir. Önce bir ilk taslak (blueprint) çıkar ve geri bildirim iste; mülakatçıya takım arkadaşı gibi davran, iyi mülakatçılar sürece dahil olmayı sever. Tahtaya ana bileşenlerle kutu diyagramları çiz: istemciler (mobil/web), API'ler, web sunucuları, veri depoları, cache, CDN, message queue vb. Taslağın ölçek kısıtlarına uyup uymadığını görmek için peçete hesabı yap, sesli düşün ve dalmadan önce bu hesabın gerekli olup olmadığını mülakatçıya sor. Mümkünse birkaç somut kullanım senaryosunu baştan sona yürü; bu, tasarımı çerçeveler ve gözden kaçan uç durumları ortaya çıkarır.",
+      "key_points": [
+        "İlk taslağı çıkar, erken geri bildirim iste",
+        "Mülakatçı = takım arkadaşı",
+        "Kutu diyagramı: client, API, web server, data store, cache, CDN, message queue",
+        "Back-of-the-envelope ile ölçek kontrolü — önce gerekli mi diye sor",
+        "Somut use case'leri yürü → edge case'leri keşfet",
+        "Önerilen süre: 10–15 dakika"
+      ],
+      "analogy": "Mimarın müşteriye önce eskiz göstermesi gibi: duvar kâğıdı rengini konuşmadan önce odaların yerleşimi üzerinde anlaşırsınız.",
+      "visual": "Bileşen paleti (client, LB, web server, DB, cache, CDN, MQ ikonları); oyuncu sürükleyip tahtaya bırakır, oklarla bağlar. 'Geri bildirim iste' butonu mülakatçının onay/yorum baloncuğunu tetikler; onay gelince diyagram çerçevesi yeşile döner (buy-in)."
+    },
+    {
+      "id": "api-schema-depth",
+      "name": "API endpoints & DB schema — Ne zaman bu kadar detaya inmeli?",
+      "explain": "Üst seviye tasarımda API endpoint'leri ve veritabanı şemasını konuşup konuşmamak probleme bağlıdır. 'Bir arama motoru tasarla' gibi çok büyük problemlerde bu seviye fazla alçaktır ve zaman kaybettirir. Çok oyunculu bir poker oyununun backend'i gibi daha dar problemlerde ise bunları konuşmak tamamen yerindedir. Karar verirken mülakatçıyla iletişim kur ve beklentisini sor.",
+      "key_points": [
+        "Büyük problem (arama motoru) → API/şema fazla detay",
+        "Dar problem (çok oyunculu poker backend'i) → API/şema uygun",
+        "Emin değilsen mülakatçıya sor"
+      ],
+      "analogy": "Şehir planı çizerken kapı kollarını tasarlamazsın; ama tek bir mutfak tasarlıyorsan dolap kulpları konuşulur.",
+      "visual": "Bir 'zoom' tekerleği: problem kartı büyükse (dev bir şehir) API/şema katmanı gri ve kilitli kalır; küçükse (tek bir masa oyunu) katman açılır ve endpoint listesi belirir."
+    },
+    {
+      "id": "newsfeed-high-level",
+      "name": "High-level example: feed publishing & news feed building — İki akışlı üst seviye tasarım",
+      "explain": "News feed üst seviyede iki akışa ayrılır. Feed publishing: kullanıcı bir gönderi paylaştığında veri cache'e ve veritabanına yazılır ve gönderi arkadaşlarının akışlarına yayılır. News feed building: akış, arkadaşların gönderilerinin ters kronolojik sırada bir araya getirilmesiyle oluşturulur. Yayınlama diyagramında istemci (web tarayıcı/mobil uygulama) DNS'i çözer, v1/me/feed?content=Hello&auth_token={auth_token} isteğini load balancer'a gönderir; web sunucuları isteği Post Service (Post Cache → Post DB), Fanout Service (News Feed Cache) ve Notification Service'e dağıtır. Akış okuma diyagramında v1/me/feed isteği load balancer ve web sunucularından News Feed Service'e, oradan News Feed Cache'e gider. Ayrıntılar Level 11'de (news feed) işlenir.",
+      "key_points": [
+        "İki akış: feed publishing (yazma) ve news feed building (okuma)",
+        "Yayınlama: Post Service, Fanout Service, Notification Service",
+        "Okuma: News Feed Service → News Feed Cache",
+        "Ortak giriş: DNS → Load balancer → Web servers",
+        "Detaylar Level 11'de"
+      ],
+      "analogy": "Bir gazete düşün: yazı işleri haberi basar ve dağıtım ağıyla abonelerin kapısına bırakır (yayınlama); okur sabah kapısındaki gazete yığınını en yeniden eskiye okur (akış oluşturma).",
+      "visual": "Yan yana iki animasyonlu şerit: solda bir 'post' paketi LB'den geçip üç servise kopyalanır (Post, Fanout, Notification), sağda okuma isteği LB → web → News Feed Service → News Feed Cache yolunu izler. Paketler renk kodlu: yazma turuncu, okuma mavi."
+    },
+    {
+      "id": "step3-deep-dive",
+      "name": "Step 3: Design deep dive — Derinlemesine tasarım",
+      "explain": "Bu adıma geldiğinde dört şeyi başarmış olmalısın: genel hedefler ve özellik kapsamı üzerinde anlaşma, üst seviye taslak, bu taslak hakkında mülakatçıdan geri bildirim ve bu geri bildirime göre derinleşilecek alanlar hakkında ilk fikirler. Şimdi mülakatçıyla birlikte mimarideki bileşenleri belirleyip önceliklendirirsin. Her mülakat farklıdır: bazen mülakatçı üst seviyede kalmak ister; kıdemli bir aday için konuşma darboğazlar ve kaynak tahminleri gibi performans özelliklerine kayabilir; çoğu zaman ise belirli bileşenlerin detayına inmeni ister. Örneğin URL kısaltıcıda uzun URL'yi kısaya çeviren hash fonksiyonu tasarımı, sohbet sisteminde gecikmeyi azaltmak ve online/offline durumunu desteklemek ilgi çekici derin konulardır.",
+      "key_points": [
+        "Ön koşullar: kapsam anlaşması, taslak, geri bildirim, odak fikirleri",
+        "Bileşenleri mülakatçıyla birlikte belirle ve önceliklendir",
+        "Senior: darboğazlar ve kaynak tahminleri",
+        "Örnek odaklar: URL shortener → hash function; chat → latency, online/offline status",
+        "Önerilen süre: 10–25 dakika"
+      ],
+      "analogy": "Bir dağ tırmanışında önce rotayı belirleyip ana kampı kurarsın; zirve hamlesini en kritik geçide odaklarsın, her taşı tek tek incelemezsin.",
+      "visual": "Üst seviye diyagramdaki bileşenler 'öncelik' ışığıyla parlar; oyuncu bir bileşene çift tıklayınca kamera içine zoom yapar ve alt bileşenler açılır. Ekranın kenarında kalan süre çubuğu, derinleştikçe daha hızlı akar."
+    },
+    {
+      "id": "time-management-detail",
+      "name": "Time management & unnecessary detail — Zaman yönetimi ve gereksiz detay tuzağı",
+      "explain": "Derinleşme aşamasında yeteneklerini göstermeyen küçük detaylara kapılmak çok kolaydır; elinde mülakatçıya gösterilecek sinyaller olmalı. Örneğin bir sosyal ağın akış sıralama algoritmasını (EdgeRank) uzun uzun anlatmak, değerli zamanı yer ve ölçeklenebilir sistem tasarlama becerini kanıtlamaz. Her detayın 'bu bana hangi sinyali kazandırıyor?' testinden geçmesi gerekir.",
+      "key_points": [
+        "Detay ≠ sinyal",
+        "Sıralama algoritması gibi konulara uzun dalış yapma",
+        "Ölçeklenebilirlik becerisini gösteren konulara odaklan"
+      ],
+      "analogy": "Bir sunumda tek bir slaytın yazı tipine 20 dakika harcamak gibi: emek çok, izleyiciye katkı sıfır.",
+      "visual": "Bir 'tavşan deliği' animasyonu: oyuncu gereksiz bir detaya tıklarsa karakter deliğe düşer, süre sayacı hızla akar ve sinyal göstergeleri hiç dolmaz."
+    },
+    {
+      "id": "newsfeed-deep-dive",
+      "name": "Deep dive example: feed publishing & retrieval — İki kritik kullanım senaryosunun detayı",
+      "explain": "Mülakatçı üst seviye tasarımdan memnun kaldıktan sonra en önemli iki kullanım senaryosuna inilir: feed publishing ve news feed retrieval. Detaylı yayınlama tasarımında web sunucuları kimlik doğrulama (authentication) ve rate limiting yapar; Fanout Service önce Graph DB'den arkadaş id'lerini alır, sonra User Cache/User DB'den arkadaş verilerini çeker, işi bir message queue'ya koyar, fanout worker'lar kuyruktan alıp News Feed Cache'e yazar; gönderinin kendisi Post Service üzerinden Post Cache ve Post DB'ye gider, Notification Service de bildirim üretir. Detaylı okuma tasarımında istek load balancer'dan web sunucularına (auth + rate limiting), oradan News Feed Service'e gelir; servis News Feed Cache'ten gönderi id'lerini alır, User Cache/User DB ve Post Cache/Post DB'den tam verileri toplayıp kullanıcıya döner; medya içerikleri CDN'den gelir. Tüm detaylar Level 11'de açıklanır.",
+      "key_points": [
+        "Web katmanında authentication + rate limiting",
+        "Fanout: Graph DB (arkadaş id) → User Cache/DB (arkadaş verisi) → Message Queue → Fanout Workers → News Feed Cache",
+        "Okuma: News Feed Cache + User Cache/DB + Post Cache/DB birleştirilir",
+        "Medya CDN üzerinden sunulur",
+        "Kuyruk, yayılma işini asenkron hâle getirir"
+      ],
+      "analogy": "Bir düğün davetiyesi dağıtımı: önce davetli listesini (Graph DB) çıkarırsın, adresleri rehberden (User Cache) bulursun, zarfları kuryelere (fanout worker) teslim için bir kutuya (kuyruk) koyarsın, kuryeler her evin posta kutusuna (News Feed Cache) bırakır.",
+      "visual": "Numaralı animasyon: yayınlamada 1→Graph DB, 2→User Cache, 3→Message Queue, 4→Fanout Workers, 5→News Feed Cache adımları sırayla parlar; okumada 1 /v1/me/feed → LB, 2 → web servers, 3 → News Feed Service, 4 → News Feed Cache, 5 → User Cache & Post Cache, 6 → kullanıcıya JSON dönüşü; medya ikonları CDN bulutundan ayrı bir okla gelir."
+    },
+    {
+      "id": "step4-wrap-up",
+      "name": "Step 4: Wrap up — Kapanış",
+      "explain": "Son birkaç dakikada mülakatçı ek sorular sorabilir ya da sözü sana bırakabilir; burası son izlenimi şekillendiren yerdir. Önce tasarımın zayıf noktalarını ve darboğazlarını kendin göster, nasıl iyileştireceğini anlat: 'hiçbir eksiği yok' demek eleştirel düşünme fırsatını çöpe atmaktır. Birden fazla alternatif konuştuysan kısa bir toparlama yap; uzun bir oturumdan sonra bu mülakatçının işini kolaylaştırır. Bir sunucu çökerse ya da ağ koparsa ne olacağını, sistemi nasıl izleyeceğini (metrikler, hata logları) ve nasıl yayına alacağını tartış. Sonra bir sonraki büyüme basamağına bak: bugün 1 milyon kullanıcıyı taşıyan tasarım 10 milyonda nerede zorlanır, neyi değiştirirsin? Son olarak vaktin olsa ekleyeceğin iyileştirmeleri sırala.",
+      "key_points": [
+        "Darboğazlar + iyileştirmeler; 'tasarımım mükemmel' deme",
+        "Kısa özet (recap) — özellikle birden çok çözüm önerdiysen",
+        "Error cases: sunucu arızası, ağ kaybı",
+        "Operasyon: metrik, hata logları, rollout",
+        "Bir sonraki ölçek eğrisi: 1M → 10M kullanıcı",
+        "Zaman olsa yapılacak ek iyileştirmeler",
+        "Önerilen süre: 3–5 dakika"
+      ],
+      "analogy": "Bir maçın son dakikalarında teknik direktörün basın toplantısı gibi: maçın özetini yapar, takımın zayıf yanlarını dürüstçe söyler ve gelecek sezon için planını anlatır.",
+      "visual": "Kapanış çarkı: 6 dilimli (Darboğaz, Özet, Hata durumları, Operasyon, Sonraki ölçek, Ek iyileştirmeler). Oyuncu bir dilime tıkladıkça diyagramda ilgili yer vurgulanır (ör. Hata durumları → bir sunucu kırmızıya döner ve trafik diğerine akar)."
+    },
+    {
+      "id": "dos-donts",
+      "name": "Dos and Don'ts — Yapılacaklar ve yapılmayacaklar",
+      "explain": "Bölüm, kapanışta kısa bir yap/yapma listesi verir. Yap tarafı: varsayımına güvenip geçme, mutlaka teyit et; gereksinimi gerçekten anla; tek doğru ya da en iyi cevap olmadığını unutma (yeni kurulmuş bir girişimin ihtiyacı ile milyonlarca kullanıcısı olan bir şirketin ihtiyacı aynı tasarımı gerektirmez); düşüncelerini sesli paylaş; mümkünse alternatif yollar sun; taslakta anlaştıktan sonra en kritik bileşenlerden başlayarak detaylandır; fikirlerini mülakatçıyla tartışarak olgunlaştır; vazgeçme. Yapma tarafı: klasik sorulara hazırlıksız girme; netleştirmeden çözüme dalma; daha baştan tek bir bileşenin içinde kaybolma (önce genel resim, sonra derinlik); takıldığında ipucu istemekten çekinme; sessiz sessiz düşünme; tasarımı çizdin diye işin bittiğini sanma — bitiş kararını mülakatçı verir, o yüzden geri bildirimi erken ve sık iste.",
+      "key_points": [
+        "DO: netleştir, gereksinimi anla, sesli düşün, çoklu yaklaşım öner, kritik bileşenden başla, fikirleri tart, pes etme",
+        "DO: startup ile büyük şirketin çözümü farklıdır — tek doğru yok",
+        "DON'T: hazırlıksız gelme, çözüme atlama, erken detaya boğulma, sessiz kalma",
+        "DON'T: takılınca ipucu istemekten çekinme",
+        "DON'T: mülakatçı 'bitti' demeden bitti sanma; erken ve sık geri bildirim iste"
+      ],
+      "analogy": "Bir ralli pilotu ile yardımcı pilotu gibi: sürekli konuşursun, haritayı birlikte okursun, virajı kaçırırsan yardım istersin ve bitiş bayrağını görmeden gaz pedalından ayağını çekmezsin.",
+      "visual": "İki sütunlu kart oyunu: yeşil 'DO' ve kırmızı 'DON'T' sütunları; kartlar havadan düşer, oyuncu doğru sütuna fırlatır."
+    },
+    {
+      "id": "time-allocation",
+      "name": "Time allocation — 45 dakikalık zaman dağılımı",
+      "explain": "Sorular genellikle çok geniştir ve 45 dakika ya da bir saat tüm tasarımı kapsamaya yetmez; zaman yönetimi kritiktir. 45 dakikalık bir oturum için kaba bir rehber: Adım 1 (problemi anla, kapsamı belirle) 3–10 dakika, Adım 2 (üst seviye tasarım ve onay) 10–15 dakika, Adım 3 (derinlemesine tasarım) 10–25 dakika, Adım 4 (kapanış) 3–5 dakika. Bu sadece kaba bir tahmindir; gerçek dağılım problemin kapsamına ve mülakatçının isteklerine göre değişir.",
+      "key_points": [
+        "Adım 1: 3–10 dk",
+        "Adım 2: 10–15 dk",
+        "Adım 3: 10–25 dk (en büyük dilim)",
+        "Adım 4: 3–5 dk",
+        "Esnek rehber; kapsam ve mülakatçıya göre ayarlanır"
+      ],
+      "analogy": "Bir futbol maçının taktik planı gibi: ilk dakikalarda rakibi tartarsın, orta bölümde oyunu kurarsın, en uzun süreyi hücuma ayırırsın, son dakikalarda skoru korursun.",
+      "visual": "45 dakikalık dairesel bir saat; dört renkli dilim sürüklenebilir sınırlarla ayarlanır. Bir dilim önerilen aralığın dışına taşarsa kenarı titreyip kırmızıya döner."
+    }
+  ],
+  "flows": [
+    {
+      "name": "4 adımlık mülakat akışı",
+      "steps": [
+        "Adım 1 — Problemi anla ve kapsamı belirle: özellikler, kullanıcı sayısı, 3/6/12 ay büyüme, tech stack ve mevcut servisler hakkında sor; varsayımları yaz (3–10 dk)",
+        "Adım 2 — Üst seviye tasarım: taslak çiz, kutu diyagramı, peçete hesabı (gerekirse), somut use case'leri yürü, geri bildirim al ve onay (buy-in) sağla (10–15 dk)",
+        "Adım 3 — Derinlemesine tasarım: bileşenleri mülakatçıyla önceliklendir, en kritiklerinden başla, gereksiz detaydan kaçın (10–25 dk)",
+        "Adım 4 — Kapanış: darboğazlar, özet, hata durumları, operasyon, sonraki ölçek eğrisi, ek iyileştirmeler (3–5 dk)"
+      ]
+    },
+    {
+      "name": "News feed — feed publishing (üst seviye, Figure 3-1)",
+      "steps": [
+        "Kullanıcı (web tarayıcı / mobil uygulama) DNS üzerinden adresi çözer",
+        "İstemci v1/me/feed?content=Hello&auth_token={auth_token} isteğini Load balancer'a gönderir",
+        "Load balancer isteği Web servers'a dağıtır",
+        "Web servers → Post Service: gönderi Post Cache'e ve Post DB'ye yazılır",
+        "Web servers → Fanout Service: gönderi arkadaşların News Feed Cache'ine yayılır",
+        "Web servers → Notification Service: arkadaşlara bildirim gönderilir"
+      ]
+    },
+    {
+      "name": "News feed — news feed building (üst seviye, Figure 3-2)",
+      "steps": [
+        "Kullanıcı DNS'i çözer ve v1/me/feed isteğini gönderir",
+        "Load balancer isteği Web servers'a iletir",
+        "Web servers → News Feed Service",
+        "News Feed Service, News Feed Cache'ten akışı (ters kronolojik) okur ve döner"
+      ]
+    },
+    {
+      "name": "News feed — feed publishing deep dive (Figure 3-3)",
+      "steps": [
+        "İstemci v1/me/feed?content=Hello&auth_token=... → Load balancer",
+        "Web servers: Authentication ve Rate Limiting uygular",
+        "Web servers → Post Service → Post Cache → Post DB",
+        "Web servers → Notification Service",
+        "Web servers → Fanout Service; (1) Graph DB'den arkadaş id'lerini alır",
+        "(2) User Cache (arka planda User DB) üzerinden arkadaş verilerini alır",
+        "(3) Yayılma işini Message Queue'ya koyar",
+        "(4) Fanout Workers kuyruktan işleri çeker",
+        "(5) Fanout Workers, News Feed Cache'e yazar"
+      ]
+    },
+    {
+      "name": "News feed — retrieval deep dive (Figure 3-4)",
+      "steps": [
+        "(1) Kullanıcı /v1/me/feed isteğini Load balancer'a gönderir",
+        "(2) Load balancer → Web servers (Authentication + Rate Limiting)",
+        "(3) Web servers → News Feed Service",
+        "(4) News Feed Service, News Feed Cache'ten akış verisini alır",
+        "(5) User Cache/User DB ve Post Cache/Post DB'den tam kullanıcı ve gönderi verisini toplar",
+        "(6) Hazırlanan akış kullanıcıya döner; medya içerikleri CDN'den yüklenir"
+      ]
+    }
+  ],
+  "numbers": [
+    {
+      "label": "Mülakat süresi",
+      "value": "45 dakika veya 1 saat",
+      "note": "Tüm tasarımı kapsamaya yetmez; önceliklendirme şart"
+    },
+    {
+      "label": "Adım 1 — Kapsam",
+      "value": "3–10 dakika",
+      "note": "Netleştirme olmadan yanlış sistem tasarlanır"
+    },
+    {
+      "label": "Adım 2 — Üst seviye tasarım",
+      "value": "10–15 dakika",
+      "note": "Onay (buy-in) olmadan derinleşme riskli"
+    },
+    {
+      "label": "Adım 3 — Deep dive",
+      "value": "10–25 dakika",
+      "note": "En geniş dilim; seçilen kritik bileşenlerin detayına inilir"
+    },
+    {
+      "label": "Adım 4 — Kapanış",
+      "value": "3–5 dakika",
+      "note": "Son izlenimi belirler"
+    },
+    {
+      "label": "Ölçek ufku soruları",
+      "value": "3 ay, 6 ay, 1 yıl",
+      "note": "Büyüme beklentisi tasarımı değiştirir"
+    },
+    {
+      "label": "Örnek: arkadaş limiti",
+      "value": "5000",
+      "note": "Fanout maliyetini belirler"
+    },
+    {
+      "label": "Örnek: trafik",
+      "value": "10 milyon DAU",
+      "note": "Ölçek hesabının girdisi"
+    },
+    {
+      "label": "Sonraki ölçek eğrisi örneği",
+      "value": "1 milyon → 10 milyon kullanıcı",
+      "note": "Kapanışta tartışılacak büyüme senaryosu"
+    },
+    {
+      "label": "Örnek endpoint'ler",
+      "value": "Yayınlama: v1/me/feed?content=Hello&auth_token={auth_token}; Okuma: /v1/me/feed",
+      "note": "Diyagramlardaki API çağrıları"
+    }
+  ],
+  "tradeoffs": [
+    {
+      "topic": "Hızlı cevap mı, netleştirme mi?",
+      "options": [
+        {
+          "name": "Hemen çözüme atlamak",
+          "pros": [
+            "Hızlı görünür"
+          ],
+          "cons": [
+            "Bonus puan getirmez",
+            "Yanlış sistemi tasarlama riski",
+            "Büyük kırmızı bayrak"
+          ]
+        },
+        {
+          "name": "Önce sorular ve varsayımlar",
+          "pros": [
+            "Doğru problemi çözersin",
+            "Soru sorma becerisi sinyali",
+            "Varsayımlar ileride referans olur"
+          ],
+          "cons": [
+            "Birkaç dakika harcar (3–10 dk)"
+          ]
+        }
+      ],
+      "verdict": "Her zaman netleştirerek başla; mülakat bir bilgi yarışması değildir."
+    },
+    {
+      "topic": "Detay derinliği: API/şema konuşulmalı mı?",
+      "options": [
+        {
+          "name": "API endpoint ve DB şemasını konuşmak",
+          "pros": [
+            "Dar problemlerde (poker backend'i) somutluk ve güven verir"
+          ],
+          "cons": [
+            "Büyük problemlerde (arama motoru) fazla alçak seviye, zaman kaybı"
+          ]
+        },
+        {
+          "name": "Kutu diyagramında kalmak",
+          "pros": [
+            "Büyük resmi hızlı gösterir"
+          ],
+          "cons": [
+            "Dar problemlerde yüzeysel kalabilir"
+          ]
+        }
+      ],
+      "verdict": "Problemin büyüklüğüne göre seç ve mülakatçıya sor."
+    },
+    {
+      "topic": "Tasarım saflığı mı, pragmatizm mi?",
+      "options": [
+        {
+          "name": "Over-engineered tasarım",
+          "pros": [
+            "Kâğıt üzerinde etkileyici"
+          ],
+          "cons": [
+            "Trade-off'ları yok sayar",
+            "Karmaşıklık maliyeti katlanarak büyür",
+            "Kırmızı bayrak"
+          ]
+        },
+        {
+          "name": "Gereksinime uygun tasarım",
+          "pros": [
+            "Startup ile büyük şirket ihtiyacını ayırt eder",
+            "Trade-off'ları açıkça tartışır"
+          ],
+          "cons": [
+            "Gelecekteki ölçeği ayrıca tartışmayı gerektirir (sonraki ölçek eğrisi)"
+          ]
+        }
+      ],
+      "verdict": "Gereksinimleri karşılayan en sade tasarımı öner; büyümeyi kapanışta 'sonraki ölçek eğrisi' olarak konuş."
+    },
+    {
+      "topic": "Deep dive odağı",
+      "options": [
+        {
+          "name": "Üst seviyede kalmak",
+          "pros": [
+            "Mülakatçı bunu istiyorsa doğru"
+          ],
+          "cons": [
+            "Detay sinyali vermez"
+          ]
+        },
+        {
+          "name": "Performans/darboğaz ve kaynak tahmini",
+          "pros": [
+            "Kıdemli adaylar için beklenen"
+          ],
+          "cons": [
+            "Hesap yükü"
+          ]
+        },
+        {
+          "name": "Belirli bileşen detayları",
+          "pros": [
+            "Çoğu mülakatta beklenen (ör. hash fonksiyonu, online/offline)"
+          ],
+          "cons": [
+            "Gereksiz detaya kayma riski"
+          ]
+        }
+      ],
+      "verdict": "Mülakatçının ipuçlarını oku ve odağı onunla birlikte önceliklendir."
+    }
+  ],
+  "simulation": {
+    "title": "Mülakat Arenası: 45 Dakika",
+    "goal": "45 oyun-dakikası içinde 4 adımı sırayla tamamla; her adımın süresini önerilen aralıkta tutmaya çalış (±2 dk tolerans; puanını etkiler), 6 gizli gereksinimden en az 5'ini sorularla keşfet, her iki akış diyagramını (yayınlama ve okuma) doğru kur, toplam sinyal puanı ≥ 80/100 ve kırmızı bayrak ≤ 1 olsun.",
+    "mechanic": "Sıra tabanlı bir kart/diyalog oyunu. Sol üstte 45 dakikalık saat, sağ üstte dört sinyal çubuğu (İş birliği, Netleştirme, Tasarım, İletişim) ve bir kırmızı bayrak sayacı. Ortada beyaz tahta, altta oyuncunun eli: aksiyon kartları. Her kartın bir 'dakika' maliyeti var. Adım 1 kartları: 'Soru sor' (alt menüden: platform? ana özellikler? sıralama? arkadaş sayısı? trafik? medya? 3/6/12 ay büyüme? tech stack / mevcut servisler? + çeldirici sorular: 'Hangi Redis sürümü?', 'EdgeRank nasıl çalışıyor?'), 'Varsayımı yaz'. Adım 2 kartları: 'Bileşen çiz' (palet: Client, DNS, Load balancer, Web servers, Post Service, Fanout Service, Notification Service, News Feed Service, Post Cache, Post DB, News Feed Cache, User Cache, User DB, Graph DB, Message Queue, Fanout Workers, CDN; ve tuzak bileşenler: 'Blockchain defteri', 'Ekstra 3. cache katmanı'), 'Peçete hesabı (önce sor)', 'Use case yürüt', 'Geri bildirim iste'. Adım 3 kartları: 'Bileşeni önceliklendir', 'Fanout detayını çiz', 'Okuma yolunu çiz', 'Sıralama algoritmasına dal' (tuzak). Adım 4 kartları: 'Darboğazları söyle', 'Özet geç', 'Hata durumları', 'Operasyon (metrik/log/rollout)', 'Sonraki ölçek: 1M→10M', 'Ek iyileştirmeler', 'Tasarımım mükemmel' (tuzak). Genel kartlar: 'Sesli düşün', 'İpucu iste', 'Birden çok yaklaşım öner', 'Sessizce düşün' (tuzak). NPC mülakatçı Defne her kartta tepki verir: doğru sorulara cevap ya da 'Sen varsay' (bu durumda 'Varsayımı yaz' oynanmazsa sonraki adımda -5). Adım geçişi oyuncunun 'Sonraki adıma geç' butonuyla olur; Adım 2'de onay (buy-in) almadan Adım 3'e geçmek kırmızı bayrak. Hata gösterimi: kırmızı bayrak animasyonla tahtaya saplanır, Defne'nin yüz ifadesi değişir. Oyun sonunda karne ekranı: her adımın süre çubuğu önerilen aralık üzerine bindirilmiş, sinyal puanları ve gerekçeler.",
+    "params": "totalMinutes=45; stepRanges={1:[3,10],2:[10,15],3:[10,25],4:[3,5]}; rangeTolerance=2; cardCosts={askQuestion:1, writeAssumption:0.5, drawComponent:0.5, connectEdge:0.25, estimation:3, walkUseCase:2, askFeedback:1, prioritize:1, deepDiveFanout:6, deepDiveRead:5, rankingAlgorithmRabbitHole:8, wrapItem:1, thinkAloud:0, askHint:1, multipleApproaches:2, silentThinking:3}; winSignal=80; maxRedFlags=1; hiddenRequirements=6",
+    "logic": "state: minute=0, step=1, signals={collab:0, clarify:0, design:0, comm:0}, redFlags=0, discovered=set(), buyIn=false\non playCard(c): minute += cost(c); if minute>45 -> timeOut (oyun biter, karne)\nStep1:\n  askQuestion(q): if q in GOOD_QUESTIONS: discovered.add(q.req); clarify+=4; Defne answers per chapter: platform->'Her ikisi (mobil+web)'; features->'Gönderi paylaşmak ve arkadaşların akışını görmek'; ordering->'Ters kronolojik'; friends->'5000'; traffic->'10 milyon DAU'; media->'Resim ve video dahil'; growth(3/6/12 ay) ve techStack -> 'Sen varsay' (pendingAssumption=true). if q in DISTRACTORS: clarify-=3.\n  writeAssumption: if pendingAssumption: clarify+=3; pendingAssumption=false\nAny design card during step1 (çözüme atlama) -> redFlags++ ('Cevaba atladın').\nleaving step1 with discovered.size<3 -> redFlags++.\nStep2: drawComponent/connectEdge build graph G. Publish flow valid iff edges ⊇ {Client->LB, LB->Web, Web->PostService, PostService->PostCache, PostCache->PostDB, Web->FanoutService, FanoutService->NewsFeedCache, Web->NotificationService} ; Read flow valid iff edges ⊇ {Client->LB, LB->Web, Web->NewsFeedService, NewsFeedService->NewsFeedCache}. DNS bağlantısı opsiyonel bonus (+1).\n  trap components -> redFlags++ ('Over-engineering') and design-=5.\n  estimation: if previous card was 'Peçete hesabı gerekli mi? (sor)' then comm+=4 else comm+=1.\n  walkUseCase: design+=3; reveals an edge case hint.\n  askFeedback after at least one valid flow: buyIn=true; collab+=6.\n  advancing to step3 with buyIn=false -> redFlags++.\nStep3: prioritize -> collab+=3; deepDiveFanout requires edges {Web: auth+rateLimit flags, FanoutService->GraphDB (1), FanoutService->UserCache (2), UserCache->UserDB, FanoutService->MessageQueue (3), MessageQueue->FanoutWorkers (4), FanoutWorkers->NewsFeedCache (5)} -> design+=10; deepDiveRead requires {NewsFeedService->NewsFeedCache, NewsFeedService->UserCache, NewsFeedService->PostCache, UserCache->UserDB, PostCache->PostDB, Client->CDN} -> design+=10. rankingAlgorithmRabbitHole -> no signal, cost 8 dk, redFlags++ if minute in step3 > 25.\nStep4: each distinct wrap item +3 (bottlenecks, recap, errorCases, operations, nextScale, refinements); 'Tasarımım mükemmel' -> redFlags++.\nGlobal: thinkAloud -> comm+=2 (max 5 kez); silentThinking -> comm-=4; askHint when stuck -> collab+=2 (ceza yok); multipleApproaches -> design+=3.\nStep time check: for each step s, dur_s within [lo-2, hi+2] -> +5 bonus else -5.\nFinal score = clamp(sum(signals)+timeBonuses,0,100). WIN iff all 4 steps done AND minute<=45 AND discovered.size>=5 AND both flows valid AND score>=80 AND redFlags<=1.",
+    "teaches": [
+      "step1-scope",
+      "newsfeed-clarification",
+      "step2-high-level",
+      "newsfeed-high-level",
+      "step3-deep-dive",
+      "newsfeed-deep-dive",
+      "step4-wrap-up",
+      "time-allocation",
+      "red-flags",
+      "interviewer-signals",
+      "dos-donts",
+      "time-management-detail",
+      "api-schema-depth"
+    ],
+    "three_d": "Three.js 'Arena' sahnesi: dairesel bir arena zemininde 45 dakikalık dev bir saat kadranı; dört adım kadran üzerinde renkli halkalar (Adım 3 en geniş). Tahta, arenanın ortasında yüzen yarı saydam bir panel; oyuncunun yerleştirdiği bileşenler 3D ikonlar (sunucu rafları, silindir DB'ler, bulut CDN, zarf dizisi şeklinde message queue). Deep dive sırasında kamera Fanout Service'e zoom yapar ve 1–5 numaralı paket parçacıkları Graph DB → User Cache → Message Queue → Fanout Workers → News Feed Cache yolunda sırayla akar."
+  },
+  "mini_interactions": [
+    {
+      "concept": "step1-scope",
+      "type": "drag-order",
+      "spec": "Dört adım kartını doğru sıraya diz: 1) Problemi anla ve kapsamı belirle 2) Üst seviye tasarım öner ve onay al 3) Derinlemesine tasarım 4) Kapanış. Doğru dizilince her kartın yanında önerilen süre (3–10, 10–15, 10–25, 3–5 dk) belirir."
+    },
+    {
+      "concept": "time-allocation",
+      "type": "slider",
+      "spec": "45 dakikayı dört adıma dağıt (toplam 45'e kilitli 4 bağlı slider). Geçerli aralıklar: Adım1 3–10, Adım2 10–15, Adım3 10–25, Adım4 3–5. Örnek geçerli dağılım: 8/12/20/5 = 45. Aralık dışındaki slider kırmızı yanar; hepsi aralıkta ve toplam 45 ise 'Zaman Ustası' rozeti."
+    },
+    {
+      "concept": "dos-donts",
+      "type": "sort-into-buckets",
+      "spec": "Kovalar: DO / DON'T. Kartlar ve doğru kovalar: 'Her zaman netleştirme iste' DO; 'Gereksinimleri anla' DO; 'Ne düşündüğünü mülakatçıya anlat' DO; 'Mümkünse birden çok yaklaşım öner' DO; 'Taslakta anlaştıktan sonra en kritik bileşenden başla' DO; 'Fikirlerini mülakatçıyla tart' DO; 'Asla pes etme' DO; 'Gereksinimleri netleştirmeden çözüme atla' DON'T; 'Başta tek bir bileşenin detayına gömül' DON'T; 'Takılınca ipucu istemekten utan' DON'T; 'Sessizce düşün' DON'T; 'Tasarımı verince mülakatın bittiğini varsay' DON'T; 'Tipik sorulara hazırlıksız gel' DON'T; 'Varsayımının doğru olduğunu kabul et, sorma' DON'T."
+    },
+    {
+      "concept": "newsfeed-clarification",
+      "type": "toggle",
+      "spec": "8 soru kartı; her birini 'Adım 1'de sor' ya da 'Şimdi değil' olarak işaretle. 'Sor': 'Mobil mi web mi, ikisi mi?', 'En önemli özellikler neler?', 'Akış ters kronolojik mi, ağırlıklı mı?', 'Bir kullanıcının kaç arkadaşı olabilir?', 'Trafik hacmi (DAU) nedir?', 'Akış medya içerebilir mi?'. 'Şimdi değil': 'Hangi sıralama algoritmasının (EdgeRank) detaylarını kullanalım?', 'Post DB'nin index şeması ne olmalı?'. Doğru cevaplanan her 'Sor' kartı arkasını çevirir ve bölümdeki cevabı gösterir (Her ikisi / Paylaş+akış gör / Ters kronolojik / 5000 / 10M DAU / Resim ve video)."
+    },
+    {
+      "concept": "newsfeed-deep-dive",
+      "type": "step-animation",
+      "spec": "Figure 3-3'ün boş iskeleti üzerinde fanout yolunu numaralı sırayla kur: oyuncu sırayla tıklar: (1) Fanout Service → Graph DB 'arkadaş id'lerini al', (2) Fanout Service → User Cache 'arkadaş verisini al' (User Cache → User DB), (3) Fanout Service → Message Queue, (4) Message Queue → Fanout Workers, (5) Fanout Workers → News Feed Cache. Yanlış sırada tıklama sallanma animasyonu verir. Bitince okuma yolu için ikinci tur: (1) Client → LB, (2) LB → Web servers, (3) Web → News Feed Service, (4) → News Feed Cache, (5) → User Cache & Post Cache, (6) → Client; medya CDN'den."
+    },
+    {
+      "concept": "step4-wrap-up",
+      "type": "pick-best",
+      "spec": "Mülakatçı 'Son birkaç dakikamız var, eklemek istediğin bir şey var mı?' der. 6 cevap kartından en iyi 4'ünü seç. Doğru kartlar: 'Bence en olası darboğaz fanout adımı; iyileştirme önerim şu…', 'Tasarımın kısa özetini geçeyim', 'Bir web sunucusu ya da ağ koptuğunda ne olur, konuşalım', 'Metrik ve hata loglarını nasıl izleyeceğimizi ve rollout planını anlatayım'. Yanlış kartlar: 'Tasarımım mükemmel, geliştirilecek bir şey yok', 'Bitti sanırım, teşekkürler' (mülakatçı 'bitti' demeden bitmez). Bonus kart: '10M kullanıcıdan 100M'e çıkarsak neler değişir?' (sonraki ölçek eğrisi) da doğru kabul edilir."
+    }
+  ],
+  "quiz": [
+    {
+      "q": "Mülakatçı 'Bir news feed sistemi tasarla' dedi. İlk 2 dakikada yapılacak en iyi hamle hangisidir?",
+      "options": [
+        "Hemen tahtaya cache ve sharding içeren tam bir mimari çizmek",
+        "Platform, ana özellikler, sıralama, kullanıcı sayısı ve trafik gibi netleştirici sorular sormak",
+        "Sıralama algoritmasının matematiğini anlatmaya başlamak",
+        "Veritabanı şemasını tablo tablo yazmak"
+      ],
+      "answer": 1,
+      "explain": "Adım 1 kapsamı anlamaktır; gereksinimleri anlamadan cevap vermek büyük bir kırmızı bayraktır. Hızlı ve kapsamlı bir çizim etkileyici görünebilir ama yanlış sistemi tasarlama riski taşır."
+    },
+    {
+      "q": "Bir soru sordun ve mülakatçı 'Bunu sen varsay' dedi. Bölüme göre ne yapmalısın?",
+      "options": [
+        "Varsayımını tahtaya veya kâğıda yazmak",
+        "Soruyu cevaplayana kadar ısrar etmek",
+        "Varsayımı aklında tutup hiç söylememek",
+        "O konuyu tamamen kapsam dışı ilan etmek"
+      ],
+      "answer": 0,
+      "explain": "Bölüm, mülakatçı varsaymanı isterse varsayımı yazmanı söyler; ilerleyen adımlarda ona ihtiyacın olacak. Israr etmek iş birliği sinyalini zedeler."
+    },
+    {
+      "q": "45 dakikalık bir mülakatta hangi adıma bölüm en geniş zaman aralığını önerir?",
+      "options": [
+        "Adım 1: Kapsam (3–10 dk)",
+        "Adım 2: Üst seviye tasarım (10–15 dk)",
+        "Adım 4: Kapanış (3–5 dk)",
+        "Adım 3: Deep dive (10–25 dk)"
+      ],
+      "answer": 3,
+      "explain": "Deep dive 10–25 dakika ile en geniş dilimdir. Üst seviye tasarım 10–15 dakikadır; önemlidir ama üst sınırı daha düşüktür."
+    },
+    {
+      "q": "Aday, küçük bir startup'ın basit ihtiyacı için çok katmanlı cache, üç farklı kuyruk ve karmaşık bir mikroservis ağı öneriyor ve trade-off'lardan hiç söz etmiyor. Mülakatçı bunu hangi kırmızı bayrak olarak görür?",
+      "options": [
+        "Narrow-mindedness",
+        "Hazırlıksızlık",
+        "Over-engineering",
+        "Fazla soru sormak"
+      ],
+      "answer": 2,
+      "explain": "Tasarım saflığına odaklanıp trade-off'ları yok saymak ve karmaşıklığın katlanan maliyetini görmemek over-engineering'dir. Bölüm ayrıca startup ile büyük şirketin çözümünün farklı olduğunu vurgular."
+    },
+    {
+      "q": "Üst seviye tasarım aşamasında API endpoint'leri ve veritabanı şemasını konuşmak için bölüm hangi örneği 'uygun' olarak verir?",
+      "options": [
+        "Çok oyunculu bir poker oyununun backend'i",
+        "Bir arama motoru tasarımı",
+        "Bir web crawler'ın tamamı",
+        "Hiçbir problemde uygun değildir"
+      ],
+      "answer": 0,
+      "explain": "Bölüme göre arama motoru gibi büyük problemlerde bu seviye fazla alçaktır; çok oyunculu poker backend'i gibi dar problemlerde ise uygundur. Her durumda mülakatçıyla konuşmak gerekir."
+    },
+    {
+      "q": "Üst seviye news feed tasarımında feed publishing akışında web sunucularından hangi üç servise istek gider?",
+      "options": [
+        "News Feed Service, Search Service, Ranking Service",
+        "Post Service, Fanout Service, Notification Service",
+        "Auth Service, Payment Service, Post Service",
+        "Graph Service, CDN Service, Notification Service"
+      ],
+      "answer": 1,
+      "explain": "Figure 3-1'de web sunucuları isteği Post Service (Post Cache → Post DB), Fanout Service (News Feed Cache) ve Notification Service'e iletir. News Feed Service okuma (feed building) akışına aittir."
+    },
+    {
+      "q": "Detaylı yayınlama tasarımında Fanout Service ilk olarak hangi bilgiyi nereden alır?",
+      "options": [
+        "Gönderi içeriğini Post DB'den",
+        "Bildirim ayarlarını Notification Service'ten",
+        "Arkadaş id'lerini Graph DB'den",
+        "Akışı News Feed Cache'ten"
+      ],
+      "answer": 2,
+      "explain": "Figure 3-3'te sıra: (1) Graph DB'den arkadaş id'leri, (2) User Cache'ten arkadaş verileri, (3) Message Queue, (4) Fanout Workers, (5) News Feed Cache. News Feed Cache son duraktır, ilk değil."
+    },
+    {
+      "q": "Kapanış adımında aşağıdakilerden hangisi bölümün önerdiği yönlerden biri DEĞİLDİR?",
+      "options": [
+        "Darboğazları belirleyip iyileştirme önermek",
+        "Hata durumlarını (sunucu arızası, ağ kaybı) tartışmak",
+        "1M'den 10M kullanıcıya ölçeklenince nelerin değişeceğini konuşmak",
+        "Tasarımın mükemmel olduğunu ve geliştirilecek bir şey olmadığını vurgulamak"
+      ],
+      "answer": 3,
+      "explain": "Bölüm, tasarımın mükemmel olduğunu asla söylememeyi öğütler; her zaman iyileştirilecek bir şey vardır ve bu eleştirel düşünceyi gösterme fırsatıdır."
+    },
+    {
+      "q": "Kıdemli bir aday için deep dive konuşmasının odağı bölüme göre çoğunlukla nereye kayabilir?",
+      "options": [
+        "Darboğazlar ve kaynak tahminleri gibi performans özelliklerine",
+        "Kullanıcı arayüzü renklerine",
+        "Programlama dili sözdizimine",
+        "Sadece API isimlendirmesine"
+      ],
+      "answer": 0,
+      "explain": "Bölüm, kıdemli adaylarda tartışmanın sistem performans özelliklerine — darboğazlara ve kaynak tahminlerine — odaklanabileceğini söyler."
+    },
+    {
+      "q": "Deep dive sırasında bir sosyal ağın akış sıralama algoritmasının (EdgeRank) iç işleyişini 15 dakika anlattın. Bölüme göre sorun nedir?",
+      "options": [
+        "Algoritmayı yeterince detaylı anlatmamış olmak",
+        "Değerli zamanı yiyen ve ölçeklenebilir sistem tasarlama becerini kanıtlamayan gereksiz detaya girmek",
+        "Mülakatçıya soru sormamak",
+        "CDN'i diyagrama eklememek"
+      ],
+      "answer": 1,
+      "explain": "Bölüm, zaman yönetiminin şart olduğunu ve EdgeRank gibi detayların zaman kaybettirip ölçeklenebilirlik becerisini göstermediğini vurgular."
+    },
+    {
+      "q": "Tasarımını sundun ve sustun. Mülakatçı da sessiz. Bölümün 'Don'ts' listesine göre doğru tutum hangisidir?",
+      "options": [
+        "Mülakatın bittiğini varsayıp toparlanmak",
+        "Mülakatçı bitti diyene kadar bitmediğini bilip erken ve sık geri bildirim istemek",
+        "Yeni bir konuya geçmeden sessizce düşünmeye devam etmek",
+        "Tasarımı baştan silip yeniden çizmek"
+      ],
+      "answer": 1,
+      "explain": "Tasarımı verdin diye bitmiş sayılmaz; mülakatçı 'bitti' diyene kadar devam eder. Sessiz düşünmek de bir Don't maddesidir; iletişim şarttır."
+    },
+    {
+      "q": "Adım 3'e (deep dive) geçmeden önce aşağıdakilerden hangisinin tamamlanmış olması bölümün listesinde YOKTUR?",
+      "options": [
+        "Genel hedefler ve özellik kapsamında anlaşma",
+        "Üst seviye taslağın çizilmesi",
+        "Tüm bileşenlerin üretim kodunun yazılması",
+        "Taslak hakkında mülakatçıdan geri bildirim alınması"
+      ],
+      "answer": 2,
+      "explain": "Ön koşullar: kapsam anlaşması, taslak, geri bildirim ve odaklanılacak alanlar hakkında ilk fikirler. Kod yazmak sistem tasarımı mülakatının parçası değildir."
+    }
+  ],
+  "interview_tips": [
+    "Çözüme atlama; önce gereksinimleri ve varsayımları netleştir, mülakat bir bilgi yarışması değil.",
+    "Mülakatçı 'varsay' derse varsayımı tahtaya yaz.",
+    "Adım 1 soruları: hangi özellikler, kaç kullanıcı, 3/6/12 ayda ölçek beklentisi, tech stack ve mevcut servisler.",
+    "Mülakatçıya takım arkadaşı gibi davran; erken ve sık geri bildirim iste, üst seviye tasarımda onay (buy-in) almadan derinleşme.",
+    "Kutu diyagramında client, API, web server, data store, cache, CDN, message queue gibi ana bileşenleri göster.",
+    "Peçete hesabına dalmadan önce mülakatçıya gerekip gerekmediğini sor ve sesli düşün.",
+    "Somut use case'leri yürü; edge case'leri keşfetmenin en iyi yolu bu.",
+    "API/şema detayı problemin büyüklüğüne bağlı; emin değilsen sor.",
+    "Deep dive'da bileşenleri mülakatçıyla önceliklendir, en kritik bileşenden başla; gereksiz detaya (ör. sıralama algoritmasının iç işleyişi) dalma.",
+    "Kapanışta: darboğazlar ve iyileştirmeler, kısa özet, hata durumları, operasyon (metrik, log, rollout), bir sonraki ölçek eğrisi (1M→10M), ek iyileştirmeler.",
+    "Tasarımın mükemmel olduğunu asla söyleme.",
+    "Kırmızı bayraklar: over-engineering, dar görüşlülük, inatçılık ve gereksinimleri anlamadan cevaba atlamak. Sessizce düşünmek ve hazırlıksız gelmek de 'yapma' listesinde.",
+    "Takıldığında ipucu iste; asla pes etme; birden fazla yaklaşım öner.",
+    "Zaman rehberi (45 dk): 3–10 / 10–15 / 10–25 / 3–5 dakika.",
+    "Gerçek dünyadaki sistemler (ör. sade görünen bir arama kutusunun ardındaki devasa altyapı) bir saatte tasarlanamaz; mülakatçı da bunu beklemez — kapsamı daraltmak senin işin."
+  ],
+  "glossary": [
+    {
+      "term": "Design scope",
+      "tr": "Tasarımın kapsamı; hangi özelliklerin ve ölçeğin hedeflendiği"
+    },
+    {
+      "term": "Clarifying question",
+      "tr": "Gereksinim ve varsayımları netleştiren soru"
+    },
+    {
+      "term": "Assumption",
+      "tr": "Mülakatçının cevap vermediği konularda adayın kabul ettiği ve yazdığı ön kabul"
+    },
+    {
+      "term": "High-level design",
+      "tr": "Ana bileşenleri ve aralarındaki ilişkiyi gösteren üst seviye tasarım"
+    },
+    {
+      "term": "Blueprint",
+      "tr": "İlk tasarım taslağı"
+    },
+    {
+      "term": "Buy-in",
+      "tr": "Mülakatçının taslak üzerinde onayı/mutabakatı"
+    },
+    {
+      "term": "Box diagram",
+      "tr": "Bileşenleri kutular ve oklarla gösteren diyagram"
+    },
+    {
+      "term": "Use case / Edge case",
+      "tr": "Kullanım senaryosu / sınırda kalan, gözden kaçabilecek durum"
+    },
+    {
+      "term": "Deep dive",
+      "tr": "Seçilen kritik bileşenlerin derinlemesine tasarımı"
+    },
+    {
+      "term": "Bottleneck",
+      "tr": "Sistemin performansını sınırlayan darboğaz"
+    },
+    {
+      "term": "Wrap up",
+      "tr": "Kapanış; özet, iyileştirmeler ve takip konuları"
+    },
+    {
+      "term": "Over-engineering",
+      "tr": "Trade-off'ları yok sayarak gereğinden karmaşık tasarım yapma"
+    },
+    {
+      "term": "Red flag",
+      "tr": "Mülakatçının olumsuz değerlendirdiği davranış işareti"
+    },
+    {
+      "term": "Trade-off",
+      "tr": "Bir kazanç için başka bir şeyden ödün verme dengesi"
+    },
+    {
+      "term": "News feed",
+      "tr": "Arkadaşların gönderilerinden oluşan akış"
+    },
+    {
+      "term": "Reverse chronological order",
+      "tr": "En yeniden en eskiye sıralama"
+    },
+    {
+      "term": "Fanout",
+      "tr": "Bir gönderinin tüm arkadaşların akışlarına yayılması"
+    },
+    {
+      "term": "Fanout workers",
+      "tr": "Kuyruktaki yayılma işlerini alıp akış cache'ine yazan işçi sunucular"
+    },
+    {
+      "term": "Graph DB",
+      "tr": "Arkadaşlık gibi ilişkileri saklayan graf veritabanı"
+    },
+    {
+      "term": "Rate limiting",
+      "tr": "Bir istemcinin belirli sürede yapabileceği istek sayısını sınırlama"
+    },
+    {
+      "term": "Authentication",
+      "tr": "Kullanıcının kimliğini doğrulama"
+    },
+    {
+      "term": "Rollout",
+      "tr": "Sistemin/yeni sürümün kademeli olarak yayına alınması"
+    },
+    {
+      "term": "DAU",
+      "tr": "Günlük aktif kullanıcı sayısı"
+    }
+  ]
+}

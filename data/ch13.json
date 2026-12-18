@@ -1,0 +1,913 @@
+{
+  "id": 13,
+  "title_en": "Design a Search Autocomplete System",
+  "title_tr": "Harf Harf Kâhin",
+  "tagline": "Bu leveli bitirdiğinde kullanıcı her harf yazdığında 100 ms içinde en popüler 5 öneriyi döndüren, trie tabanlı, ölçeklenebilir bir autocomplete (top k) sistemini tasarlayıp savunabileceksin.",
+  "story": "Hayali arama motoru 'Pusula'ya yeni katıldın ve ilk görevin efsanevi arama kutusu! Kullanıcılar daha 'd' harfine bastığında aklındakini tahmin eden, en popüler 5 öneriyi göz açıp kapayıncaya kadar gösteren bir kâhin istiyorlar. Günde 10 milyon kullanıcı, saniyede on binlerce istek ve büyüyen bir kelime ormanı seni bekliyor. Ağacını kur, dallarına hazinelerini sakla ve kâhinin hiç kekelememesini sağla!",
+  "builds_on": [
+    "ch02 back-of-envelope: DAU'dan QPS ve günlük depolama tahmini (≈24.000 QPS, 0,4GB/gün) bu becerinin doğrudan uygulaması.",
+    "ch03 framework (4 adım): Bölüm netleştirme diyaloğu, üst düzey tasarım, deep dive ve wrap-up soruları yapısını izliyor.",
+    "ch01 load-balancer & cache-tier: Query service'te LB → API servers → Trie Cache → Trie DB zinciri, ch01'deki cache-aside okuma fikrine dayanıyor.",
+    "ch01 cdn: Ülkeye özel trie'lerin yanıt süresini iyileştirmek için CDN'de saklanması öneriliyor.",
+    "ch01 sharding & celebrity-hotspot: İlk harfe göre sharding'in dengesiz dağılımı ('c' vs 'x') ch01'deki sharding/hotspot sorunlarının bir örneği.",
+    "ch06 kv-store: Trie DB seçeneklerinden biri trie'yi hash table/KV biçiminde saklamak; bölüm KV store'un işleyişi için Bölüm 6'ya atıf yapıyor."
+  ],
+  "concepts": [
+    {
+      "id": "autocomplete-scope",
+      "name": "Requirements scoping — autocomplete kapsamını netleştirme",
+      "explain": "Bu özellik autocomplete, typeahead, search-as-you-type veya incremental search diye anılır; mülakatta 'top k' ya da 'en çok aranan k sorguyu tasarla' şeklinde de sorulur. Önce sorularla kapsamı netleştirirsin. Bölümdeki diyaloğun sonucu: eşleşme yalnızca sorgunun başından (prefix) yapılır, ortasından değil; sistem 5 öneri döndürür; hangi 5'in seçileceğini geçmiş sorgu sıklığına dayanan popülerlik belirler; yazım denetimi veya otomatik düzeltme yok; sorgular İngilizce (çoklu dil vakit kalırsa konuşulur); büyük harf ve özel karakter yok, tüm sorgular küçük harfli alfabetik karakterlerden oluşur; ürünün 10 milyon DAU'su vardır.",
+      "key_points": [
+        "Sadece prefix (baştan) eşleşme",
+        "5 öneri döndürülür",
+        "Sıralama: geçmiş sorgu sıklığına (popülerlik) göre",
+        "Spell check / autocorrect yok",
+        "Sadece İngilizce; çoklu dil wrap-up konusu",
+        "Sadece küçük harf alfabetik karakterler",
+        "10 milyon DAU"
+      ],
+      "analogy": "Bir kafede garsonun 'her zamankinden mi?' diye sorması: ilk kelimeni duyunca en sık sipariş edilen 5 şeyi sıralar; ama kelimenin ortasından tahmin yürütmez, imla düzeltmez.",
+      "visual": "Bir arama kutusu ve mülakatçı avatarı. Oyuncu soru balonlarını (Baştan mı ortadan mı? Kaç öneri? Nasıl sıralanır? Spell check? Dil? Büyük harf? Kaç kullanıcı?) tıklar; her cevap ekrandaki 'kural kartı'na eklenir ve arama kutusunun davranışı canlı değişir (ör. 'ortadan eşleşme' kapatılınca 'inner' yazınca 'dinner' önerilmez)."
+    },
+    {
+      "id": "autocomplete-requirements",
+      "name": "Non-functional requirements — hız, alaka, sıralama, ölçek, erişilebilirlik",
+      "explain": "Gereksinimler beş başlıkta toplanır. Hızlı yanıt: kullanıcı yazarken öneriler yeterince hızlı gelmelidir; bölümde anılan bir makaleye göre sonuçlar 100 milisaniye içinde dönmezse ekranda takılma (stuttering) olur. Alakalı: öneriler yazılan terimle ilgili olmalı. Sıralı: sonuçlar popülerliğe veya başka bir sıralama modeline göre sıralanmalı. Ölçeklenebilir: yüksek trafik hacmini kaldırmalı. Yüksek erişilebilirlik: sistemin bir kısmı çevrimdışı olsa, yavaşlasa veya beklenmedik ağ hataları yaşasa bile sistem erişilebilir kalmalı.",
+      "key_points": [
+        "Fast response: ≤ 100 ms, yoksa takılma",
+        "Relevant: terimle ilgili öneriler",
+        "Sorted: popülerlik veya başka ranking modeli",
+        "Scalable: yüksek trafik",
+        "Highly available: kısmi arızada bile çalışır"
+      ],
+      "analogy": "İyi bir sunucu (garson): hızlı gelir, istediğinle ilgili şeyi önerir, en sevileni başta söyler, kalabalıkta da yetişir ve mutfakta bir ocak bozulsa da servis durmaz.",
+      "visual": "Beş rozetli bir gösterge paneli; arama kutusuna yazarken üstte bir kronometre. Yanıt 100 ms'yi aşarsa öneri listesi kasılarak (titreyerek) gelir ve 'Hızlı yanıt' rozeti kırmızıya döner."
+    },
+    {
+      "id": "autocomplete-estimation",
+      "name": "Back-of-the-envelope estimation — kaba kapasite tahmini",
+      "explain": "Varsayımlar: 10 milyon DAU ve kişi başı günde ortalama 10 arama. Sorgu başına 20 byte: ASCII kodlamada 1 karakter = 1 byte, bir sorgu ortalama 4 kelime ve kelime başı 5 karakter → 4 × 5 = 20 byte. Arama kutusuna girilen her karakter için istemci arka uca bir istek atar, bu yüzden bir sorgu başına ortalama 20 istek gider; örneğin 'dinner' yazılırken search?q=d, search?q=di ... search?q=dinner olmak üzere 6 istek gider. QPS ≈ 10.000.000 × 10 × 20 / 24 saat / 3600 sn ≈ 24.000. Tepe QPS = 2 × QPS ≈ 48.000. Günlük sorguların %20'sinin yeni olduğu varsayılırsa: 10 milyon × 10 × 20 byte × %20 = 0,4 GB; yani depolamaya günde 0,4GB yeni veri eklenir.",
+      "key_points": [
+        "10M DAU × 10 arama/gün",
+        "Sorgu = 4 kelime × 5 karakter = 20 byte (ASCII)",
+        "Her karakter = 1 istek → sorgu başına ~20 istek",
+        "QPS ≈ 24.000; tepe ≈ 48.000",
+        "Yeni veri: %20 → günde 0,4 GB"
+      ],
+      "analogy": "Bir çay ocağında hesap: 10 milyon müşteri, her biri günde 10 kez uğruyor ve her seferinde 20 kez 'abi bir de şu' diyor — ocakçının saniyede kaç siparişe yetişmesi gerektiğini bulmak.",
+      "visual": "Hesap makinesi animasyonu: '10.000.000' blok, '×10', '×20' blokları birleşir, sonra '÷86.400' ile ≈24.000 QPS ortaya çıkar; 'Peak ×2' düğmesi 48.000'e fırlatır. Altta 'dinner' kelimesi harf harf yazılırken her harfte sunucuya bir ok gider ve 6 istek sayılır."
+    },
+    {
+      "id": "high-level-two-services",
+      "name": "High-level design: data gathering & query service — iki ana servis",
+      "explain": "Üst düzeyde sistem iki parçaya ayrılır. Data gathering service, kullanıcıların girdiği sorguları toplar ve (başlangıç tasarımında) gerçek zamanlı olarak toplulaştırır (her sorgunun sayacını anında artırır); büyük veri için gerçek zamanlı işlem pratik değildir ama iyi bir başlangıç noktasıdır. Örnekte boş bir frekans tablosuna sırayla 'twitch', 'twitter', 'twitter', 'twillo' sorguları gelir ve tablo twitch:1, twitter:2, twillo:1 haline gelir. Query service ise bir sorgu veya prefix verildiğinde en sık aranan 5 terimi döndürür. Tabloda query ve frequency alanları vardır; 'tw' yazıldığında frekansı en yüksek 5 kayıt gösterilir. Bunun için LIKE 'prefix%' ile filtreleyip frequency'ye göre azalan sıralayan ve LIMIT 5 uygulayan bir SQL sorgusu çalıştırılır. Veri küçükken kabul edilebilir; büyüdüğünde veritabanına erişim darboğaz olur.",
+      "key_points": [
+        "Data gathering: sorguları toplar, frekansları günceller",
+        "Query service: prefix → en sık 5 terim",
+        "Frekans tablosu: (query, frequency)",
+        "SQL: WHERE query LIKE 'prefix%' ORDER BY frequency DESC LIMIT 5",
+        "Küçük veri: olur; büyük veri: DB darboğaz"
+      ],
+      "analogy": "Bir kırtasiyecinin satış defteri: her satışta ürünün yanına çentik atar (data gathering); biri 'kalem' diye başlayınca defterden en çok çentikli 5 ürünü okur (query). Defter büyüdükçe okumak yavaşlar.",
+      "visual": "Solda boş frekans tablosu; sorgu topları (twitch, twitter, twitter, twillo) sırayla düşer ve tablo satırları belirip sayaçlar artar. Sağda arama kutusuna 'tw' yazılınca tablo filtrelenir, frekansa göre sıralanır ve ilk 5 satır parlar. Tablo satırı sayısı slider'ı milyonlara çıkınca SQL sorgusunun süresi kırmızı çubukla uzar."
+    },
+    {
+      "id": "trie-basics",
+      "name": "Trie (prefix tree) — önek ağacı",
+      "explain": "İlişkisel veritabanından en popüler 5 sorguyu çekmek verimsiz olduğu için bu sorunu çözmek üzere trie (prefix tree) kullanılır. Trie ('try' diye okunur), dizgileri sıkı biçimde saklayan ağaç benzeri bir veri yapısıdır; adı 'retrieval' kelimesinden gelir ve dizgi bulma işlemleri için tasarlanmıştır. Ana fikirler: kök boş dizgiyi temsil eder; her düğüm bir karakter saklar ve her olası karakter için bir tane olmak üzere 26 çocuğu olabilir (yer kazanmak için boş bağlar çizilmez); her düğüm tek bir kelimeyi ya da bir prefix'i temsil eder. Örnek trie 'tree', 'try', 'true', 'toy', 'wish', 'win' sorgularını içerir; tam sorgu olan düğümler kalın çerçeveyle işaretlenir. Bölüm, temel trie bilgisinin bu soru için şart olduğunu ama bunun daha çok bir veri yapısı konusu olduğunu, asıl odağın yanıt süresi için trie'yi optimize etmek olduğunu belirtir.",
+      "key_points": [
+        "Kök = boş dizgi",
+        "Düğüm başına en fazla 26 çocuk (küçük harf İngilizce)",
+        "Her düğüm bir prefix veya tam kelime",
+        "Ortak prefix'ler paylaşılır → kompakt saklama",
+        "Odak: temel trie değil, onu hızlandıran optimizasyonlar"
+      ],
+      "analogy": "Telefon rehberinde harf sekmeleri: 'T' sekmesini aç, içinde 'Tr', 'To' alt sekmeleri; ortak başlangıçlar aynı sekmeyi paylaşır.",
+      "visual": "Kökten aşağı büyüyen ağaç animasyonu: 'tree', 'try', 'true', 'toy', 'wish', 'win' kelimeleri tek tek eklenir; mevcut prefix düğümleri (t, tr, w, wi) yeniden kullanılırken parlar, yeni düğümler filizlenir. Tam kelime düğümleri kalın yeşil çerçeveli."
+    },
+    {
+      "id": "trie-frequency",
+      "name": "Trie with frequency — düğümlerde frekans bilgisi",
+      "explain": "Temel trie yalnızca karakterleri tutar; frekansa göre sıralama yapabilmek için düğümlere frekans bilgisi eklenmelidir. Örnek frekans tablosu: tree 10, try 29, true 35, toy 14, wish 25, win 50. Bu değerler, ilgili tam sorgu düğümlerine yazılır (ör. 'true' düğümünde 35). Böylece bir prefix'in altındaki geçerli sorgular popülerliğe göre karşılaştırılabilir.",
+      "key_points": [
+        "Sıralama için düğümde frekans gerekli",
+        "Frekans tam sorgu düğümlerinde saklanır",
+        "Örnek: tree 10, try 29, true 35, toy 14, wish 25, win 50"
+      ],
+      "analogy": "Rehberdeki her ismin yanına 'kaç kez arandı' sayısını not etmek.",
+      "visual": "Önceki ağaçta tam kelime düğümlerinin üzerine frekans rozetleri (tree:10, try:29, true:35, toy:14, wish:25, win:50) düşer; rozet boyutu frekansla orantılı."
+    },
+    {
+      "id": "topk-naive-algorithm",
+      "name": "Top k with basic trie — temel trie ile en popüler k sorgu",
+      "explain": "Terimler: p = prefix uzunluğu, n = trie'deki toplam düğüm sayısı, c = belirli bir düğümün çocuk sayısı. Algoritma üç adımdır: (1) prefix düğümünü bul — O(p); (2) o düğümden alt ağacı dolaşıp tüm geçerli çocukları topla; geçerli çocuk, geçerli bir sorgu dizgisi oluşturan düğümdür — O(c); (3) çocukları sırala ve ilk k'yı al — O(c log c). Örnek: k = 2, kullanıcı 'tr' yazıyor; 'tr' bulunur, geçerli düğümler [tree: 10], [true: 35], [try: 29]; sıralanınca ilk 2: [true: 35], [try: 29]. Toplam süre O(p) + O(c) + O(c log c). Algoritma basittir ama en kötü durumda top k için tüm trie'yi dolaşmak gerektiğinden çok yavaştır.",
+      "key_points": [
+        "p: prefix uzunluğu, n: düğüm sayısı, c: çocuk sayısı",
+        "Adım 1: prefix'i bul O(p)",
+        "Adım 2: alt ağacı dolaş O(c)",
+        "Adım 3: sırala, ilk k O(c log c)",
+        "Toplam: O(p) + O(c) + O(c log c)",
+        "Sorun: en kötü durumda tüm trie dolaşılır"
+      ],
+      "analogy": "Kütüphanede 'tr' rafını bulup raftaki bütün kitapları yere döküp okunma sayısına göre dizmek: raf büyükse saatler sürer.",
+      "visual": "Ağaçta 'tr' yolunu mavi ok takip eder (adım 1), ardından alt ağaç kesik çizgili bir kutuyla sarılıp tüm düğümler tek tek ziyaret edilir ve 'ziyaret sayacı' artar (adım 2), toplanan kartlar bir sıralama animasyonunda dizilir ve ilk 2 kırmızı etiketle çıkar (adım 3). Alternatif örnek: 'be' prefix'i, k=2 → [best: 35, bet: 29]."
+    },
+    {
+      "id": "limit-prefix-length",
+      "name": "Optimization 1: Limit max prefix length — prefix uzunluğunu sınırla",
+      "explain": "Kullanıcılar arama kutusuna nadiren çok uzun sorgu yazar. Bu yüzden p'nin küçük bir tam sayı olduğunu (örneğin 50) güvenle söyleyebiliriz. Prefix uzunluğu bir üst sınırla kısıtlanırsa 'prefix'i bul' adımının süresi O(p)'den O(küçük sabit) yani O(1)'e iner.",
+      "key_points": [
+        "Kullanıcılar uzun sorgu yazmaz",
+        "Üst sınır örneği: 50 karakter",
+        "Prefix bulma: O(p) → O(1)"
+      ],
+      "analogy": "Asansörde en fazla 50 kat varsa, hangi kata gideceğin ne olursa olsun yolculuk süresi sabit bir üst sınırla bellidir.",
+      "visual": "Bir uzunluk cetveli; prefix 50 karakteri geçemez, fazlası kesilir. Prefix bulma süresi grafiği eğimli bir çizgiden yatay bir çizgiye (sabit) dönüşür."
+    },
+    {
+      "id": "cache-topk-per-node",
+      "name": "Optimization 2: Cache top k at each node — her düğümde en popüler k sorguyu sakla",
+      "explain": "Tüm trie'yi dolaşmamak için her düğümde en sık kullanılan k sorgu saklanır. Kullanıcıya 5–10 öneri yeterli olduğundan k küçük bir sayıdır; bu tasarımda yalnızca ilk 5 sorgu önbelleğe alınır. Örneğin 'be' prefix'li düğüm şunu saklar: [best: 35, bet: 29, bee: 20, be: 15, beer: 10]. Bu, ilk 5'i getirme süresini ciddi şekilde düşürür ama her düğümde liste tuttuğu için çok yer kaplar. Hızlı yanıt çok önemli olduğu için alanı zamana takas etmek kesinlikle değer. İki optimizasyon birlikte uygulanınca: prefix düğümünü bulmak O(1), önbellekteki top k'yı döndürmek O(1); dolayısıyla tüm algoritma O(1) olur.",
+      "key_points": [
+        "Her düğümde top k listesi (burada k = 5)",
+        "Örnek 'be' düğümü: best 35, bet 29, bee 20, be 15, beer 10",
+        "Artı: alt ağaç dolaşma yok",
+        "Eksi: çok daha fazla alan",
+        "Space-for-time takası hızlı yanıt için değer",
+        "İki optimizasyonla toplam: O(1)"
+      ],
+      "analogy": "Her raf başına 'bu rafın en çok okunan 5 kitabı' listesi asmak: listeyi güncel tutmak emek ister ama okuyucu rafı karıştırmadan cevabı anında görür.",
+      "visual": "Her düğümün yanında küçük bir 'top 5' bayrağı belirir. 'be' yazıldığında ok doğrudan 'be' düğümüne gider ve bayraktaki liste tek hamlede kullanıcıya uçar; 'ziyaret sayacı' 2'de kalır (naive modda 6+). Yan panelde bellek kullanımı çubuğu yükselir ('alan ↔ zaman' terazisi)."
+    },
+    {
+      "id": "why-not-realtime-gathering",
+      "name": "Data gathering redesign — neden gerçek zamanlı güncelleme yapılmaz",
+      "explain": "İlk tasarımda her sorguda veri gerçek zamanlı güncelleniyordu. Bu iki sebeple pratik değildir: kullanıcılar günde milyarlarca sorgu girebilir ve her sorguda trie'yi güncellemek query service'i ciddi biçimde yavaşlatır; ayrıca trie bir kez kurulduktan sonra en popüler öneriler pek değişmeyebilir, sık güncelleme gereksizdir. Kullanım durumuna göre ihtiyaç değişir: gerçek zamanlı bir sosyal ağ güncel öneriler isterken, bir arama motorunun birçok anahtar kelimesi için öneriler gün içinde pek değişmeyebilir. Yine de temel aynıdır: trie'yi kurmak için kullanılan veri genelde analitik veya loglama servislerinden gelir.",
+      "key_points": [
+        "Her sorguda trie güncellemek query service'i yavaşlatır",
+        "Top öneriler sık değişmez → sık güncelleme gereksiz",
+        "Gerçek zamanlılık ihtiyacı kullanım durumuna göre değişir",
+        "Kaynak: analitik/log servisleri"
+      ],
+      "analogy": "Bir gazetenin en çok okunanlar listesini her tıklamada yeniden basmak yerine haftalık basmak: liste zaten çok oynamıyor ve matbaa (query service) rahatlıyor.",
+      "visual": "İki mod: 'Gerçek zamanlı' modda her sorgu topu trie'ye çarpıp kilitliyor, kullanıcı istekleri kırmızı kuyrukta bekliyor; 'Toplu (batch)' modda sorgular bir depoya birikiyor ve haftada bir yeni trie inşa ediliyor, kullanıcı istekleri akıcı."
+    },
+    {
+      "id": "gathering-pipeline",
+      "name": "Analytics logs → Aggregators → Aggregated data → Workers — veri toplama boru hattı",
+      "explain": "Yeniden tasarlanan data gathering service bir boru hattıdır. Analytics Logs: arama sorgularının ham verisini tutar; loglar yalnızca sona eklenir (append-only) ve indekslenmez; her satırda sorgu ve zaman bulunur (ör. tree, try, tree, toy... farklı zaman damgalarıyla). Aggregators: loglar çok büyük ve uygun formatta olmadığından sistemin kolay işleyebileceği hale getirilmek üzere toplulaştırılır. Toplama sıklığı kullanım durumuna bağlıdır: gerçek zamanlı uygulamalarda kısa aralıklarla, birçok durumda ise örneğin haftada bir toplamak yeterli olabilir; mülakatta gerçek zamanlı sonuçların önemli olup olmadığını doğrula. Bu tasarımda trie haftalık yeniden kurulur. Aggregated Data: her satırda query, haftanın başlangıç tarihi (time) ve o haftaki toplam tekrar sayısı (frequency) bulunur (ör. tree 2019-10-01 → 12000). Workers: düzenli aralıklarla asenkron işler yapan sunuculardır; trie veri yapısını kurar ve Trie DB'ye kaydeder.",
+      "key_points": [
+        "Analytics logs: ham, append-only, indekssiz (query, time)",
+        "Aggregators: ham logu işlenebilir hale getirir; sıklık kullanım durumuna bağlı",
+        "Varsayım: trie haftalık yeniden kurulur",
+        "Aggregated data: (query, hafta başlangıcı, haftalık frequency)",
+        "Workers: periyodik asenkron işlerle trie'yi kurup Trie DB'ye yazar"
+      ],
+      "analogy": "Bir fabrika hattı: ham madde deposu (log), eleme ve paketleme (aggregator), paketlenmiş ürün deposu (aggregated data), montaj ustaları (workers) ve son ürün deposu (Trie DB).",
+      "visual": "Soldan sağa konveyör bandı: 'LOG' kâğıtları (tree 22:01:01, try 22:01:05...) → Aggregators makinesi kâğıtları haftalık kutulara sayar (tree | 2019-10-01 | 12000) → Aggregated Data rafı → Workers robotları kutulardan ağaç inşa eder → 'Update weekly' etiketiyle Trie DB'ye taşır → yukarıdaki Trie Cache'e 'weekly snapshot' oku."
+    },
+    {
+      "id": "trie-cache-db",
+      "name": "Trie Cache & Trie DB — bellek içi önbellek ve kalıcı depo",
+      "explain": "Trie Cache, hızlı okuma için trie'yi bellekte tutan dağıtık bir önbellek sistemidir ve DB'nin haftalık snapshot'ını alır. Trie DB kalıcı depodur ve iki seçenek vardır. (1) Document store: yeni trie haftalık kurulduğundan periyodik olarak snapshot alınır, serileştirilir ve veritabanına konur; serileştirilmiş veriler için MongoDB gibi document store'lar uygundur. (2) Key-value store: trie bir hash table biçiminde temsil edilebilir; trie'deki her prefix bir anahtara, her düğümdeki veri ise bir değere eşlenir. Örneğin 'b' anahtarının değeri [be: 15, bee: 20, beer: 10, best: 35], 'bee' anahtarının değeri [bee: 20, beer: 10], 'best' anahtarının değeri [best: 35] olur.",
+      "key_points": [
+        "Trie Cache: dağıtık, bellek içi, haftalık snapshot",
+        "Trie DB seçenek 1: document store (serileştirilmiş snapshot, ör. MongoDB)",
+        "Trie DB seçenek 2: KV store (prefix → anahtar, düğüm verisi → değer)",
+        "KV eşlemesi düğüm başına top k listesini doğrudan değer olarak saklar"
+      ],
+      "analogy": "Trie DB arşiv dolabı, Trie Cache masanın üstündeki kopya: her hafta arşivden yeni bir fotokopi alıp masaya koyarsın, gün içinde hep masadakine bakarsın.",
+      "visual": "Solda trie (root → b → be → bee/bes → beer/best), sağda Key/Value tablosu. Her düğümden tabloya kesik çizgili oklar akar ve satırlar dolar: b → [be:15, bee:20, beer:10, best:35], be → aynı liste, bee → [bee:20, beer:10], bes → [best:35], beer → [beer:10], best → [best:35]. Alternatif sekmede trie tek parça 'serialized blob' olarak bir doküman kutusuna paketlenir."
+    },
+    {
+      "id": "query-service-flow",
+      "name": "Improved query service — iyileştirilmiş sorgu servisi",
+      "explain": "Üst düzey tasarımda query service doğrudan veritabanına gidiyordu; iyileştirilmiş tasarımda akış şöyledir: arama sorgusu load balancer'a gönderilir; load balancer isteği API sunucularına yönlendirir; API sunucuları trie verisini Trie Cache'ten alır ve istemci için öneri listesini oluşturur; veri Trie Cache'te yoksa Trie DB'den alınıp önbelleğe geri doldurulur, böylece aynı prefix için sonraki istekler önbellekten döner. Cache miss, bir önbellek sunucusunun belleği dolduğunda veya sunucu çevrimdışı olduğunda yaşanabilir.",
+      "key_points": [
+        "Kullanıcı → LB → API servers → Trie Cache",
+        "Miss → Trie DB'den çek, cache'i doldur (replenish)",
+        "Sonraki aynı prefix istekleri cache'ten",
+        "Miss sebepleri: önbellek belleği dolu veya sunucu çevrimdışı"
+      ],
+      "analogy": "Eczacı ilacı önce tezgâh arkasındaki raftan (cache) verir; rafta yoksa depodan (DB) getirir ve rafa birkaç tane koyar ki bir sonraki müşteriyi bekletmesin.",
+      "visual": "Numaralı akış: (1) web tarayıcı/mobil → LB, (2) LB → API servers, (3) API servers → Trie Cache (yeşil 'hit' ışığı) ya da (4) Trie Cache → Trie DB (sarı 'miss' ışığı, veri geri dolar). 'Cache sunucusunu kapat' butonu miss oranını artırır."
+    },
+    {
+      "id": "query-optimizations",
+      "name": "AJAX, browser caching, data sampling — sorgu hızlandırmaları",
+      "explain": "Query service şimşek hızında olmalıdır; üç optimizasyon önerilir. AJAX isteği: web uygulamalarında tarayıcılar autocomplete sonuçlarını genelde AJAX ile çeker; ana faydası istek/yanıt sırasında tüm sayfanın yenilenmemesidir. Tarayıcı önbelleği: birçok uygulamada öneriler kısa sürede pek değişmez; bu yüzden tarayıcı önbelleğine konup sonraki istekler doğrudan oradan karşılanabilir. Bölümdeki örnekte büyük bir arama motoru sonuçları tarayıcıda 1 saat önbelleğe alır: cache-control başlığında 'private' sonuçların tek bir kullanıcıya ait olduğunu ve paylaşılan bir önbellekte saklanmaması gerektiğini, 'max-age=3600' ise önbelleğin 3600 saniye (1 saat) geçerli olduğunu belirtir. Veri örnekleme (data sampling): büyük ölçekte her sorguyu loglamak çok işlem gücü ve depolama gerektirir; bu yüzden örneğin her N istekten yalnızca 1'i loglanır.",
+      "key_points": [
+        "AJAX: sayfayı yenilemeden istek/yanıt",
+        "Browser cache: kısa sürede değişmeyen öneriler tarayıcıda saklanır",
+        "cache-control: private, max-age=3600 → kullanıcıya özel, 1 saat",
+        "Data sampling: her N istekten 1'ini logla"
+      ],
+      "analogy": "Sık sorulan bir soruyu cebindeki not defterine (tarayıcı cache) yazmak; nüfus sayımında herkesi değil her N kişiden birini saymak (sampling).",
+      "visual": "Tarayıcı penceresinde bir 'yerel cache' çekmecesi: aynı prefix ikinci kez yazılınca istek sunucuya gitmeden çekmeceden döner ve üzerinde 59:59'dan geri sayan saat görünür. Ayrı panelde istek akışı; N slider'ı (1–100) ile log'a sadece her N'inci istek düşer, log deposu daha yavaş dolar."
+    },
+    {
+      "id": "trie-create-update",
+      "name": "Trie operations: create & update — trie oluşturma ve güncelleme",
+      "explain": "Trie, worker'lar tarafından toplulaştırılmış veriden oluşturulur; verinin kaynağı Analytics Log/DB'dir. Güncellemenin iki yolu vardır. Seçenek 1: trie'yi haftalık güncellemek; yeni trie oluşturulunca eskisinin yerini alır. Seçenek 2: tek tek trie düğümlerini doğrudan güncellemek; yavaş olduğu için kaçınılır, ama trie küçükse kabul edilebilir. Bir düğümü güncellediğinde, atalar çocukların top sorgularını sakladığı için köke kadar tüm ataları da güncellemen gerekir. Örnekte 'beer' sorgusunun değeri 10'dan 30'a çıkar; 'beer' düğümü ve ataları ('bee', 'be', 'b') listelerinde beer'ü 30 olarak günceller ve sıralamalar değişir (ör. 'b' düğümünde liste best 35, beer 30, bee 20, be 15 olur).",
+      "key_points": [
+        "Create: workers + aggregated data (kaynak: Analytics Log/DB)",
+        "Update 1: haftalık yeni trie, eskisinin yerine",
+        "Update 2: düğümü doğrudan güncelle — yavaş, sadece küçük trie'de",
+        "Düğüm güncellenince köke kadar tüm atalar güncellenir",
+        "Örnek: beer 10 → 30; bee, be, b listeleri yeniden sıralanır"
+      ],
+      "analogy": "Bir ilçedeki en iyi 5 lokanta listesi değişince, il, bölge ve ülke listelerinin de yeniden gözden geçirilmesi gerekir.",
+      "visual": "Ağaçta 'beer: 10' düğümü 30'a güncellenir; bir ışık dalgası düğümden köke doğru yukarı tırmanır, her ata düğümün top listesinde 'beer' satırı kalınlaşıp 30 olur ve liste yeniden sıralanır (bee: [beer 30, bee 20]; be ve b: [best 35, beer 30, bee 20, be 15]). Sayaç 'güncellenen düğüm: 4'."
+    },
+    {
+      "id": "trie-delete-filter",
+      "name": "Trie operations: delete & filter layer — istenmeyen önerileri silme",
+      "explain": "Nefret içeren, şiddet içeren, müstehcen veya tehlikeli öneriler kaldırılmalıdır. Bunun için Trie Cache'in önüne bir filtre katmanı eklenir ve istenmeyen öneriler süzülür. Filtre katmanı, farklı kurallara göre sonuçları kaldırma esnekliği sağlar. İstenmeyen öneriler ayrıca veritabanından asenkron olarak fiziksel biçimde silinir; böylece bir sonraki güncelleme döngüsünde trie doğru veri kümesiyle kurulur.",
+      "key_points": [
+        "Filtre katmanı Trie Cache ile API servers arasında",
+        "Kurallara göre esnek filtreleme",
+        "Asenkron fiziksel silme → sonraki trie temiz kurulur"
+      ],
+      "analogy": "Yayın öncesi editör masası: haber arşivden çıkar ama yayına gitmeden editörden geçer; sorunlu haber ayrıca arşivden de ayıklanır ki bir dahaki sayıda yeniden basılmasın.",
+      "visual": "Trie Cache → huni şeklinde 'Filter Layer' → API servers. Öneri kartları huniye girer; kırmızı işaretli kartlar huni içinde takılıp düşer. Arka planda yavaşça bir 'silme robotu' aynı kartı DB'den çıkarır; bir sonraki haftalık trie inşasında kart hiç görünmez."
+    },
+    {
+      "id": "first-level-sharding",
+      "name": "Scale the storage: first-character sharding — ilk harfe göre sharding",
+      "explain": "Trie tek sunucuya sığmayacak kadar büyüdüğünde depolamayı ölçeklemek gerekir. Sadece İngilizce desteklendiği için saf bir yol ilk karaktere göre sharding'dir: iki sunucu gerekiyorsa 'a'–'m' birinci, 'n'–'z' ikinci sunucuya; üç sunucu gerekiyorsa 'a'–'i', 'j'–'r', 's'–'z'. Bu mantıkla 26 harf olduğu için 26 sunucuya kadar bölünebilir; buna birinci seviye sharding denir. 26'nın ötesine geçmek için ikinci hatta üçüncü seviyede sharding yapılabilir; örneğin 'a' ile başlayan sorgular 4 sunucuya bölünebilir: 'aa-ag', 'ah-an', 'ao-au', 'av-az'. Ancak bu yaklaşım ilk bakışta makul görünse de 'c' ile başlayan kelimeler 'x' ile başlayanlardan çok daha fazladır; bu da dengesiz dağılım yaratır.",
+      "key_points": [
+        "2 sunucu: a–m / n–z",
+        "3 sunucu: a–i / j–r / s–z",
+        "Birinci seviye: en fazla 26 shard",
+        "İkinci/üçüncü seviye: ör. 'a' → aa-ag, ah-an, ao-au, av-az",
+        "Sorun: harf frekansları eşit değil ('c' ≫ 'x') → dengesizlik"
+      ],
+      "analogy": "Öğrenci dosyalarını soyadının baş harfine göre dolaplara dağıtmak: 'Y' dolabı taşarken 'Ğ' dolabı bomboş kalır.",
+      "visual": "Alfabe şeridi; oyuncu bölücü çubukları sürükleyerek harf aralıklarını sunuculara atar. Sunucu kulelerinin yükseklikleri o aralıktaki sorgu hacmine göre büyür; eşit harf aralıkları seçildiğinde kuleler belirgin şekilde dengesiz çıkar ('c' içeren kule taşar, 'x' içeren kısa kalır)."
+    },
+    {
+      "id": "shard-map-manager",
+      "name": "Smarter sharding with shard map manager — tarihsel veriye dayalı akıllı sharding",
+      "explain": "Dengesizliği azaltmak için geçmiş veri dağılımı analiz edilir ve daha akıllı bir sharding mantığı uygulanır. Shard map manager, satırların nerede saklanacağını belirlemek için bir arama (lookup) veritabanı tutar. Web sunucuları önce shard map manager'a 'hangi shard?' diye sorar, sonra veriyi o shard'dan alır. Örneğin 's' için geçmiş sorgu sayısı 'u', 'v', 'w', 'x', 'y' ve 'z'nin toplamına yakınsa iki shard tutulabilir: biri yalnız 's' için, diğeri 'u'–'z' için.",
+      "key_points": [
+        "Tarihsel dağılım analizi",
+        "Shard map manager: prefix → shard lookup DB",
+        "Akış: web servers → 'hangi shard?' → shard'dan veri",
+        "Örnek: 's' tek başına ≈ 'u'–'z' toplamı → iki dengeli shard"
+      ],
+      "analogy": "Sınav salonu dağıtımı: soyadı listesine bakıp kalabalık harfe tek başına bir salon, seyrek harflere birlikte bir salon vermek.",
+      "visual": "Web servers kutusundan (1) 'What shard is it?' oku Shard map manager'a, (2) 'Retrieve data from shard' oku Shard 1/2/... silindirlerine. Shard map tablosunda 's → Shard 1', 'u–z → Shard 2' satırları parlar; iki kulenin yükü eşitlenir."
+    },
+    {
+      "id": "multi-language-country",
+      "name": "Wrap-up: multi-language & country-specific tries — çoklu dil ve ülkeye özel trie",
+      "explain": "Mülakatçı İngilizce dışındaki dilleri sorarsa: trie düğümlerinde Unicode karakterler saklanır. Unicode, dünyadaki modern ve antik tüm yazı sistemlerinin karakterlerini kapsayan bir kodlama standardıdır. Bir ülkedeki popüler sorgular diğerlerinden farklıysa: farklı ülkeler için farklı trie'ler kurulabilir; yanıt süresini iyileştirmek için bu trie'ler CDN'lerde saklanabilir.",
+      "key_points": [
+        "Çoklu dil: düğümlerde Unicode karakterler",
+        "Ülkeye göre farklı popülerlik → ülke başına ayrı trie",
+        "Yanıt süresi için trie'leri CDN'de sakla"
+      ],
+      "analogy": "Her ülkeye kendi dilinde ve kendi damak tadına göre menü basıp, menüleri müşteriye en yakın şubede hazır bulundurmak.",
+      "visual": "Dünya haritası üzerinde her ülkenin kendi minik trie'si; CDN düğümleri ülkelerin yakınına yerleşir ve kullanıcı isteği en yakın CDN'den kısa bir okla döner. Düğüm etiketlerinde Latin dışı alfabeler (ör. ç, ş, ğ, Kiril, Çince karakter) belirir."
+    },
+    {
+      "id": "trending-realtime",
+      "name": "Wrap-up: trending (real-time) queries — anlık trend sorgular",
+      "explain": "Bir haber patlak verdiğinde bir sorgu aniden popülerleşir. Mevcut tasarım bunu yakalayamaz: çevrimdışı worker'lar haftalık çalıştığından trie henüz güncellenmemiştir; zamanlansa bile trie'yi kurmak çok uzun sürer. Gerçek zamanlı autocomplete karmaşıktır ve bölümün kapsamı dışındadır; yalnızca birkaç fikir verilir: sharding ile çalışılan veri kümesini küçültmek; sıralama modelini değiştirip yakın tarihli sorgulara daha fazla ağırlık vermek; verinin akış (stream) olarak geldiğini, yani tüm veriye aynı anda erişilemediğini kabul etmek. Akış işleme farklı sistemler gerektirir: Apache Hadoop MapReduce, Apache Spark Streaming, Apache Storm, Apache Kafka vb.; bunlar özel alan bilgisi gerektirdiğinden detaya girilmez.",
+      "key_points": [
+        "Sorun: haftalık worker'lar + uzun trie inşa süresi",
+        "Fikir 1: sharding ile çalışma kümesini küçült",
+        "Fikir 2: ranking modelinde yakın tarihli sorgulara daha fazla ağırlık",
+        "Fikir 3: stream processing (Hadoop MapReduce, Spark Streaming, Storm, Kafka)",
+        "Kapsam dışı: sadece fikir düzeyinde"
+      ],
+      "analogy": "Haftalık basılan bir dergi, son dakika haberini yakalayamaz; bunun için canlı yayın stüdyosu gibi tamamen farklı bir düzen gerekir.",
+      "visual": "Zaman çizelgesinde haftalık trie inşa noktaları; aralarında aniden yükselen bir sorgu dalgası (ör. bir haber). Haftalık sistem dalgayı ancak bir sonraki inşa noktasında yakalar; 'stream' modunu açınca sorgular nehir gibi akan bir işlem hattından geçer ve trend sorgu birkaç saniye içinde öneri listesine tırmanır (yakın tarih ağırlığı slider'ı ile)."
+    }
+  ],
+  "flows": [
+    {
+      "name": "Okuma yolu (query service)",
+      "steps": [
+        "Kullanıcı arama kutusuna bir karakter yazar; tarayıcı önbelleğinde (max-age süresi dolmamış) sonuç varsa doğrudan oradan gösterilir.",
+        "Yoksa tarayıcı AJAX isteği (search?q=prefix) ile sorguyu load balancer'a gönderir.",
+        "Load balancer isteği API servers'a yönlendirir.",
+        "API servers trie verisini Trie Cache'ten (filtre katmanından geçerek) alır ve önerileri oluşturur.",
+        "Trie Cache'te veri yoksa (cache miss) Trie DB'den alınır ve önbelleğe geri doldurulur.",
+        "Öneriler (en popüler 5) istemciye döner ve tarayıcıda önbelleğe alınır."
+      ]
+    },
+    {
+      "name": "Yazma / veri toplama yolu (data gathering)",
+      "steps": [
+        "Arama sorguları (örnekleme ile her N istekten biri) Analytics Logs'a append-only olarak yazılır.",
+        "Aggregators ham logları (örneğin haftalık) query + hafta + frequency biçiminde toplulaştırır.",
+        "Toplulaştırılmış veri Aggregated Data deposunda saklanır.",
+        "Workers periyodik asenkron işle bu veriden trie'yi kurar (her düğümde top 5 listesi dahil).",
+        "Workers trie'yi Trie DB'ye yazar (document store snapshot'ı veya prefix→değer KV biçiminde).",
+        "Trie Cache, Trie DB'nin haftalık snapshot'ını alır."
+      ]
+    },
+    {
+      "name": "Top k sorgusu (temel trie)",
+      "steps": [
+        "Prefix düğümünü bul — O(p).",
+        "Prefix düğümünün alt ağacını dolaşıp geçerli sorgu düğümlerini topla — O(c).",
+        "Toplananları frekansa göre sırala ve ilk k'yı döndür — O(c log c)."
+      ]
+    },
+    {
+      "name": "Top k sorgusu (optimize trie)",
+      "steps": [
+        "Prefix uzunluğu sınırlı (ör. 50) olduğundan prefix düğümünü O(1)'de bul.",
+        "Düğümde önbelleğe alınmış top k listesini O(1)'de döndür."
+      ]
+    },
+    {
+      "name": "Tek düğüm güncelleme (Seçenek 2)",
+      "steps": [
+        "Güncellenecek sorgu düğümünün frekansını değiştir (ör. beer 10 → 30).",
+        "Ebeveyn düğümün top k listesinde değeri güncelle ve yeniden sırala.",
+        "Köke ulaşana kadar her atada aynı işlemi tekrarla."
+      ]
+    },
+    {
+      "name": "İstenmeyen öneriyi silme",
+      "steps": [
+        "Filtre kuralına eklenen öneri, Trie Cache ile API servers arasındaki filtre katmanında hemen süzülür.",
+        "Aynı öneri veritabanından asenkron olarak fiziksel biçimde silinir.",
+        "Sonraki güncelleme döngüsünde trie temiz veriyle yeniden kurulur."
+      ]
+    },
+    {
+      "name": "Shard'lı depolamadan okuma",
+      "steps": [
+        "Web sunucusu shard map manager'a prefix'in hangi shard'da olduğunu sorar.",
+        "Shard map manager lookup veritabanından ilgili shard'ı döndürür.",
+        "Web sunucusu veriyi o shard'dan alır."
+      ]
+    }
+  ],
+  "numbers": [
+    {
+      "label": "Öneri sayısı",
+      "value": "5 (k = 5)",
+      "note": "Her düğümde önbelleğe alınan top k listesinin boyutu da budur."
+    },
+    {
+      "label": "Yanıt süresi hedefi",
+      "value": "≤ 100 ms",
+      "note": "Aşılırsa kullanıcı takılma (stuttering) hisseder."
+    },
+    {
+      "label": "Günlük aktif kullanıcı",
+      "value": "10 milyon DAU",
+      "note": "Tüm kapasite hesaplarının başlangıcı."
+    },
+    {
+      "label": "Kişi başı günlük arama",
+      "value": "10",
+      "note": "Varsayım."
+    },
+    {
+      "label": "Sorgu boyutu",
+      "value": "4 kelime × 5 karakter = 20 byte (ASCII, 1 karakter = 1 byte)",
+      "note": "Depolama hesabında kullanılır."
+    },
+    {
+      "label": "Sorgu başına istek",
+      "value": "~20 (her karakter bir istek; 'dinner' = 6 istek)",
+      "note": "Autocomplete'in trafiği neden katlayarak artırdığını gösterir."
+    },
+    {
+      "label": "QPS",
+      "value": "10.000.000 × 10 × 20 / 24 / 3600 ≈ 24.000",
+      "note": "Ortalama okuma yükü."
+    },
+    {
+      "label": "Tepe QPS",
+      "value": "QPS × 2 ≈ 48.000",
+      "note": "Kapasite planlaması için tepe yük."
+    },
+    {
+      "label": "Günlük yeni veri",
+      "value": "10M × 10 × 20 byte × %20 = 0,4 GB/gün",
+      "note": "Sorguların %20'sinin yeni olduğu varsayımıyla."
+    },
+    {
+      "label": "Maksimum prefix uzunluğu",
+      "value": "örn. 50",
+      "note": "Prefix bulmayı O(1)'e indirir."
+    },
+    {
+      "label": "Temel algoritma karmaşıklığı",
+      "value": "O(p) + O(c) + O(c log c)",
+      "note": "En kötü durumda tüm trie dolaşılır."
+    },
+    {
+      "label": "Optimize algoritma karmaşıklığı",
+      "value": "O(1) (prefix bulma O(1) + önbellekli top k O(1))",
+      "note": "Alanı zamana takas etmenin kazancı."
+    },
+    {
+      "label": "Trie düğüm çocuk sayısı",
+      "value": "en fazla 26",
+      "note": "Küçük harf İngilizce alfabe."
+    },
+    {
+      "label": "Tarayıcı önbellek süresi örneği",
+      "value": "cache-control: private, max-age=3600 (1 saat)",
+      "note": "Tekrarlanan prefix'lerde sunucuya gitmeye gerek kalmaz."
+    },
+    {
+      "label": "Trie yeniden kurulum sıklığı",
+      "value": "haftalık (varsayım)",
+      "note": "Trie Cache de haftalık snapshot alır."
+    },
+    {
+      "label": "Birinci seviye shard sayısı üst sınırı",
+      "value": "26",
+      "note": "İngilizce alfabedeki harf sayısı; ötesi için 2./3. seviye."
+    },
+    {
+      "label": "Örnek frekanslar (temel trie)",
+      "value": "tree 10, try 29, true 35, toy 14, wish 25, win 50",
+      "note": "Top k örneklerinde kullanılır."
+    },
+    {
+      "label": "Örnek 'be' düğümü top 5",
+      "value": "best 35, bet 29, bee 20, be 15, beer 10",
+      "note": "Düğüm başına önbellekleme örneği."
+    }
+  ],
+  "tradeoffs": [
+    {
+      "topic": "Top k bulma: temel trie mi, düğümde önbellekli trie mi?",
+      "options": [
+        {
+          "name": "Temel trie (alt ağacı dolaş + sırala)",
+          "pros": [
+            "Az bellek",
+            "Basit"
+          ],
+          "cons": [
+            "O(p)+O(c)+O(c log c)",
+            "En kötü durumda tüm trie dolaşılır → yavaş"
+          ]
+        },
+        {
+          "name": "Her düğümde top k önbelleği + prefix sınırı",
+          "pros": [
+            "O(1) okuma",
+            "100 ms hedefi için ideal"
+          ],
+          "cons": [
+            "Her düğümde liste → çok daha fazla alan",
+            "Güncellemede tüm atalar da güncellenmeli"
+          ]
+        }
+      ],
+      "verdict": "Hızlı yanıt kritik olduğu için alanı zamana takas et: düğümde top k önbelleği + prefix uzunluğu sınırı."
+    },
+    {
+      "topic": "Veri toplama: gerçek zamanlı mı, toplu (batch) mı?",
+      "options": [
+        {
+          "name": "Her sorguda gerçek zamanlı güncelleme",
+          "pros": [
+            "En güncel öneriler"
+          ],
+          "cons": [
+            "Günde milyarlarca sorguda trie güncellemesi query service'i yavaşlatır",
+            "Top öneriler zaten az değişir"
+          ]
+        },
+        {
+          "name": "Log → aggregator → haftalık trie",
+          "pros": [
+            "Query service rahat",
+            "Ölçeklenebilir"
+          ],
+          "cons": [
+            "Trend/son dakika sorguları geç yansır"
+          ]
+        }
+      ],
+      "verdict": "Çoğu kullanım için periyodik (ör. haftalık) yeniden kurulum; gerçek zamanlılık gerekiyorsa mülakatta doğrula ve kısa aralıklı toplama ya da stream processing konuş."
+    },
+    {
+      "topic": "Trie DB saklama biçimi",
+      "options": [
+        {
+          "name": "Document store (serileştirilmiş snapshot)",
+          "pros": [
+            "Haftalık yeni trie'yi bütün halinde saklamak kolay",
+            "Serileştirilmiş veri için uygun (ör. MongoDB)"
+          ],
+          "cons": [
+            "Tek bir prefix'e erişmek için yapının açılması gerekir (genel bilgi)"
+          ]
+        },
+        {
+          "name": "Key-value store (prefix → düğüm verisi)",
+          "pros": [
+            "Prefix doğrudan anahtar → hızlı arama",
+            "Düğüm başına top k değeri doğrudan alınır"
+          ],
+          "cons": [
+            "Her prefix ayrı kayıt → çok sayıda anahtar (genel bilgi)"
+          ]
+        }
+      ],
+      "verdict": "Bölüm iki seçeneği de geçerli sunar; snapshot odaklı haftalık süreç için document store, prefix bazlı doğrudan erişim için KV eşlemesi."
+    },
+    {
+      "topic": "Trie güncelleme yöntemi",
+      "options": [
+        {
+          "name": "Seçenek 1: haftalık yeni trie ile değiştir",
+          "pros": [
+            "Basit",
+            "Canlı trie'ye dokunmaz"
+          ],
+          "cons": [
+            "Değişiklikler bir sonraki döngüye kadar yansımaz"
+          ]
+        },
+        {
+          "name": "Seçenek 2: düğümü doğrudan güncelle",
+          "pros": [
+            "Değişiklik hemen yansır"
+          ],
+          "cons": [
+            "Yavaş: köke kadar tüm atalar güncellenir",
+            "Sadece küçük trie'lerde kabul edilebilir"
+          ]
+        }
+      ],
+      "verdict": "Varsayılan haftalık değiştirme; doğrudan düğüm güncellemesi sadece trie küçükse."
+    },
+    {
+      "topic": "Depolama sharding stratejisi",
+      "options": [
+        {
+          "name": "İlk harfe göre (1./2./3. seviye) sabit aralıklar",
+          "pros": [
+            "Basit kural",
+            "26'ya kadar kolay, ötesi alt seviyelerle"
+          ],
+          "cons": [
+            "Harf frekansları dengesiz ('c' ≫ 'x') → sıcak shard'lar"
+          ]
+        },
+        {
+          "name": "Tarihsel dağılıma dayalı + shard map manager",
+          "pros": [
+            "Yük dengeli (ör. 's' tek başına, 'u'–'z' birlikte)"
+          ],
+          "cons": [
+            "Ek lookup bileşeni ve iki adımlı okuma"
+          ]
+        }
+      ],
+      "verdict": "Dengesizliği önlemek için geçmiş veriye göre aralık belirle ve shard map manager ile yönet."
+    },
+    {
+      "topic": "Loglama: her sorgu mu, örnekleme mi?",
+      "options": [
+        {
+          "name": "Her sorguyu logla",
+          "pros": [
+            "Tam veri"
+          ],
+          "cons": [
+            "Büyük ölçekte çok işlem gücü ve depolama"
+          ]
+        },
+        {
+          "name": "Data sampling (her N istekten 1)",
+          "pros": [
+            "Çok daha az işlem ve depolama",
+            "Popülerlik eğilimleri yine yakalanır"
+          ],
+          "cons": [
+            "Nadir sorgular kaçabilir (genel bilgi)"
+          ]
+        }
+      ],
+      "verdict": "Büyük ölçekte örnekleme önemlidir; N'yi trafik hacmine göre seç."
+    }
+  ],
+  "simulation": {
+    "title": "Kâhin Ağacı Laboratuvarı: 100 ms Kuralı",
+    "goal": "4 aşamalı görev. Aşama 1 (Ağaç Kur): Verilen frekans tablosundan trie'yi kurup her düğümün top 5 listesini doğru doldur (hata sayısı 0). Aşama 2 (Hız Sınavı): Tepe yük 48.000 QPS'te 60 saniyelik testi p99 yanıt süresi ≤ 100 ms ile geç. Aşama 3 (Güncelle & Filtrele): 'beer' 10 → 30 güncellemesinde etkilenen tüm ata düğümleri doğru işaretle ve yasaklı öneriyi kullanıcıya hiç göstermeden kaldır. Aşama 4 (Ölçekle): Trie'yi 4 shard'a böl; en yüklü shard / en az yüklü shard oranı ≤ 1,3 olsun. Her aşama 1 yıldız; 4 yıldız = level tamam.",
+    "mechanic": "Ekran ikiye bölünür: sol tarafta canlı trie görselleştirmesi (düğümler kutular, tam sorgular kalın çerçeveli, her düğümün yanında açılır top-k bayrağı), sağ tarafta bir arama kutusu, metrik paneli ve mimari şeması (LB → API servers → Filter → Trie Cache → Trie DB; altta Analytics Logs → Aggregators → Aggregated Data → Workers). AŞAMA 1: Oyuncuya Table 13-2 (tree 10, try 29, true 35, toy 14, wish 25, win 50) ve ardından 'b' ailesi (be 15, bee 20, beer 10, best 35, bet 29, buy 14) verilir. Oyuncu sorgu kartlarını ağaca sürükler; kart doğru yolu izleyerek düğüm oluşturur. Sonra her prefix düğümü için açılan top-k panelinde öneri kartlarını sıralar (k = 5). Yanlış sıralama kırmızı yanar. AŞAMA 2: 'Trafik' slider'ı (0–60.000 QPS, varsayılan 24.000) ve anahtarlar: 'Düğümde top-k önbelleği', 'Prefix sınırı (50)', 'Trie Cache', 'Tarayıcı önbelleği (max-age=3600)', 'AJAX'. Her tick'te (100 ms) gelen istekler küçük ışık topları olarak akar; her isteğin maliyeti seçili optimizasyonlara göre hesaplanır ve gecikme histogramı canlı çizilir. Anahtarlar kapalıyken yanıt süresi 100 ms'yi aşar ve arama kutusundaki öneri listesi titreyerek (stutter) gelir. 'Cache sunucusu çöktü' olayı miss oranını artırır; miss'ler Trie DB'ye gider ve geri doldurulur. AJAX kapalıysa her istekte tüm sayfa yenilenme animasyonu (gri flaş) ve +ek gecikme. AŞAMA 3: Oyuncu 'beer' düğümüne tıklayıp frekansı 30 yapar; sonra güncellenmesi gereken ataları tek tek tıklar (doğru küme: bee, be, b). Her doğru tıklamada o düğümün listesi yeniden sıralanır. Ardından ekrana yasaklı bir öneri düşer: oyuncu filtre kuralını 'Filter Layer' hunisine sürükler; huni kural eklendiği andan itibaren o öneriyi süzer ve arka planda asenkron 'DB'den silme' ilerleme çubuğu dolar; sonraki haftalık inşada öneri trie'de yoktur. Kural eklenmeden önce yasaklı öneri kullanıcıya görünürse −yıldız. AŞAMA 4: Alfabe şeridi ve 4 sunucu kulesi; oyuncu bölücüleri sürükler veya bir harf aralığını (ör. 'aa-ag') ikinci seviyeye bölebilir. Her kulenin yüksekliği aralıktaki örnek sorgu hacmine göre çizilir. 'Shard map manager' açılınca istekler önce yöneticiye, sonra doğru shard'a gider (iki ok). Oran hedefi tutunca kuleler yeşile döner. Puan: zamanında (≤100 ms) yanıtlanan her istek +1, geç yanıt −2, yanlış top-k sırası −20, yasaklı öneri gösterimi −100, dengesizlik oranı her 0,1 fazlası −10.",
+    "params": "k = 5; maksimum prefix uzunluğu = 50; trafik varsayılan = 24.000 QPS, tepe = 48.000 QPS; test süresi = 60 sn; tick = 100 ms (oyun hızı ölçekli: ekranda gösterilen top sayısı = QPS/1000); ağ gecikmesi (istemci↔LB↔API) = 20 ms; Trie Cache okuma = 1 ms; Trie DB okuma = 15 ms; düğüm ziyareti başına maliyet (naive) = 0,05 ms; sıralama maliyeti = 0,01 × c × log2(c) ms; trie örnek boyutu (naive alt ağaç) = prefix uzunluğu 1 için c ≈ 4.000, 2 için ≈ 600, 3 için ≈ 80, 4+ için ≈ 10 (oyun için örnek değerler, bölümden değil); tarayıcı önbelleği isabet oranı (açıkken) = aynı prefix tekrarında %100, genel ≈ %30 (oyun varsayımı); AJAX kapalı ek gecikme = 80 ms; Cache sunucusu çökünce miss oranı = %50 → geri doldurma ile 10 sn'de %5'e iner; data sampling N = 10 (log hacmi göstergesi için); shard sayısı = 4; harf hacimleri örnek dağılımı (oyun verisi, bölümden değil): s ve c yüksek, x/z/q/y düşük.",
+    "logic": "TRIE: Node{char, children: map<char,Node>(≤26), freq: int|null (tam sorguysa), topk: list<(query,freq)>}. insert(q,f): node=root; for ch in q: node=node.children.getOrCreate(ch); node.freq=f. BUILD TOP-K: post-order: node.topk = topK( [ (prefixOf(node), node.freq) if node.freq!=null ] ∪ ⋃ child.topk for child in children , k=5 ) ; topK = frekansa göre azalan sırala, eşitlikte alfabetik, ilk k. (Kontrol verisi: be 15, bee 20, beer 10, best 35, bet 29 ile 'be' düğümü → [best 35, bet 29, bee 20, be 15, beer 10] (Figür 13-8). Aşama 1'deki tam 'b' ailesinde buy 14 de olduğundan 'b' düğümü → [best 35, bet 29, bee 20, be 15, buy 14]. KV eşleme örneğinde (Figür 13-10, bet ve buy yok) b → [be 15, bee 20, beer 10, best 35].) NAIVE QUERY(prefix,k): node=walk(prefix) // O(p); cands=[]; dfs(node): if freq!=null cands.add; for child: dfs(child) // O(c); sort(cands desc) // O(c log c); return first k. Örnek: Table 13-2'de prefix 'tr', k=2 → cands [tree 10, true 35, try 29] → [true 35, try 29]. OPT QUERY(prefix): p = min(len(prefix),50); node=walk(prefix[:p]) // O(1) çünkü p≤50 sabit; return node.topk // O(1). LATENCY MODEL (oyun): t = ağ(20) + (browserCache hit ? 0 : (trieCache hit ? 1 : 15 + 1)) + (topkCache ? 0 : 0,05·c + 0,01·c·log2 c) + (prefixLimit ? 0 : 0,05·len(prefix)) + (AJAX ? 0 : 80); kuyruk etkisi: sunucu kapasitesi = API sunucusu sayısı × 1000/ortalama_t isteği/sn; gelen QPS bunu aşarsa fazla istekler kuyrukta bekler ve t'ye bekleme süresi eklenir. UPDATE SINGLE NODE(q, newF): node=walk(q); node.freq=newF; for anc in path(root..node) reversed (node dahil, root hariç gösterilebilir): anc.topk = recompute veya listede q'yu newF yap + yeniden sırala + k'ya kırp. Beklenen: beer 10→30 → bee.topk=[beer 30, bee 20]; be.topk ve b.topk: [best 35, beer 30, bee 20, be 15] (Figür 13-13 örneğinde 'bet' yok). DELETE: filterRules set; response = [s for s in node.topk if s not in filterRules]; async job: db.delete(s) → sonraki weekly build'de s yok. WEEKLY PIPELINE: logs.append({query,time}) yalnızca sampling: if requestCounter % N == 0; aggregator: group by (query, weekStart(time)) → sum count; workers: build trie from latest week's aggregated data; write to Trie DB (document: serialize(trie) veya KV: for each node: kv.put(prefix, node.topk)); Trie Cache ← snapshot(Trie DB). SHARDING: level1 ranges over 'a'..'z'; optional level2 split on second char ('aa-ag','ah-an','ao-au','av-az'); load(shard)=Σ volume(prefix range); ratio=max(load)/min(load); shardMap: lookup(prefix) → shard (önce 2 karakterlik aralık eşleşmesi, sonra 1 karakter). KAZANMA: Aşama 2'de p99(t) ≤ 100 ms; Aşama 4'te ratio ≤ 1,3.",
+    "teaches": [
+      "trie-basics",
+      "trie-frequency",
+      "topk-naive-algorithm",
+      "limit-prefix-length",
+      "cache-topk-per-node",
+      "query-service-flow",
+      "query-optimizations",
+      "gathering-pipeline",
+      "trie-cache-db",
+      "trie-create-update",
+      "trie-delete-filter",
+      "first-level-sharding",
+      "shard-map-manager",
+      "autocomplete-estimation"
+    ],
+    "three_d": "Opsiyonel 3D 'Kâhin Ağacı': kökten yukarı doğru büyüyen ışıklı bir ağaç; her dal bir karakter, her yaprak/düğüm küre şeklinde ve tam sorgu düğümleri parlak altın. Her kürenin etrafında yörüngede dönen 5 küçük 'top-k uydusu' (boyutları frekansla orantılı). Kullanıcı harf yazdıkça kamera dal boyunca uçar; naive modda alt ağaçtaki tüm küreler tek tek yanıp sönerek dolaşılır, optimize modda kamera doğrudan düğüme gider ve uydular kullanıcıya fırlar. Güncellemede düğümden köke doğru bir enerji dalgası tırmanır. Sharding aşamasında ağacın ana dalları farklı renkli 'saksılara' (sunuculara) bölünür ve saksıların ağırlığı terazi üzerinde gösterilir."
+  },
+  "mini_interactions": [
+    {
+      "concept": "topk-naive-algorithm",
+      "type": "step-animation",
+      "spec": "Table 13-2 trie'si (tree 10, try 29, true 35, toy 14, wish 25, win 50) üzerinde öğrenci prefix ve k seçer, 'Adım' düğmesiyle 3 adımı izler (bul / dolaş / sırala). Doğru cevap verisi: prefix 'tr', k=2 → geçerli: tree 10, true 35, try 29 → top 2: true 35, try 29. prefix 't', k=3 → geçerli: tree 10, true 35, try 29, toy 14 → top 3: true 35, try 29, toy 14. prefix 'w', k=2 → geçerli: wish 25, win 50 → top 2: win 50, wish 25. prefix 'wi', k=5 → win 50, wish 25. Her adımda ilgili karmaşıklık etiketi (O(p), O(c), O(c log c)) gösterilir; sonunda 'Optimize et' düğmesi aynı sorguyu O(1) ile (düğümdeki top-k listesinden) cevaplar."
+    },
+    {
+      "concept": "autocomplete-estimation",
+      "type": "calculator",
+      "spec": "Girdiler (slider): DAU (varsayılan 10.000.000), kişi başı arama/gün (10), sorgu başına karakter/istek (20), yeni sorgu oranı (%20), sorgu boyutu byte (20). Formüller: QPS = DAU × arama × 20 / 86.400 → 23.148 ≈ kitapta ~24.000; Peak = 2 × QPS ≈ 48.000; Günlük yeni veri = DAU × arama × 20 byte × 0,20 = 400.000.000 byte = 0,4 GB. Ek görev: 'dinner' kelimesi için kaç istek gider? Doğru cevap: 6 (d, di, din, dinn, dinne, dinner). Sorgu boyutu kontrolü: 4 kelime × 5 karakter × 1 byte = 20 byte."
+    },
+    {
+      "concept": "trie-create-update",
+      "type": "toggle",
+      "spec": "Figür 13-13'teki trie gösterilir: root → b → be(15) → bee(20) → beer(10) ve be → bes → best(35). Başlangıç top listeleri: b ve be: [best 35, bee 20, be 15, beer 10], bee: [bee 20, beer 10], bes: [best 35]. Öğrenciye 'beer 10 → 30 yapılınca hangi düğümlerin top listesi değişir?' sorulur; öğrenci düğümleri açıp kapatır. Doğru küme: beer (kendi değeri), bee, be, b. Değişmeyen: bes, best. Sonra yeni listeleri sıralaması istenir: bee → [beer 30, bee 20]; be ve b → [best 35, beer 30, bee 20, be 15]."
+    },
+    {
+      "concept": "trie-cache-db",
+      "type": "drag-order",
+      "spec": "Solda trie (root → b → be: 15 → bee: 20 → beer: 10; be → bes → best: 35), sağda boş Key/Value tablosu. Öğrenci anahtar kartlarını (b, be, bee, bes, beer, best) ve değer kartlarını eşleştirir. Doğru eşleşmeler: b → [be: 15, bee: 20, beer: 10, best: 35]; be → [be: 15, bee: 20, beer: 10, best: 35]; bee → [bee: 20, beer: 10]; bes → [best: 35]; beer → [beer: 10]; best → [best: 35]. Kural hatırlatması: her prefix bir anahtar, her düğümdeki veri bir değer."
+    },
+    {
+      "concept": "first-level-sharding",
+      "type": "sort-into-buckets",
+      "spec": "Üç tur. Tur 1 (2 sunucu): harf kartlarını iki kovaya dağıt → doğru: Sunucu 1 = a–m, Sunucu 2 = n–z. Tur 2 (3 sunucu): doğru: a–i, j–r, s–z. Tur 3 (ikinci seviye): 'a' ile başlayan sorguları 4 sunucuya böl → doğru: aa–ag, ah–an, ao–au, av–az. Tur 4 (akıllı sharding): geçmiş veriye göre 's' hacmi ≈ 'u'+'v'+'w'+'x'+'y'+'z' toplamı verildiğinde iki shard oluştur → doğru: Shard A = s, Shard B = u–z. Her turdan sonra soru: Eşit harf aralıkları neden dengesiz olabilir? Doğru: 'c' ile başlayan kelime sayısı 'x' ile başlayandan çok daha fazla."
+    },
+    {
+      "concept": "query-optimizations",
+      "type": "toggle",
+      "spec": "Bir HTTP yanıt başlığı kartı: 'cache-control: private, max-age=3600'. Öğrenci iki parçanın anlamını seçer. 'private' için seçenekler: (a) sonuçlar tek kullanıcıya özeldir, paylaşılan önbellekte saklanmamalı [DOĞRU], (b) sonuç şifrelidir, (c) yalnız sunucu önbelleğinde saklanır. 'max-age=3600' için: (a) 3600 ms, (b) 3600 saniye = 1 saat [DOĞRU], (c) 3600 istek. Ek anahtarlar: AJAX açık/kapalı (kapalıyken sayfa tamamen yenilenir animasyonu), Data sampling N slider'ı (N = 10 → logların yalnız %10'u yazılır)."
+    }
+  ],
+  "quiz": [
+    {
+      "q": "Mülakatta netleştirilen kapsama göre kullanıcı 'inner' yazdığında sistem 'dinner' sorgusunu önerir mi?",
+      "options": [
+        "Evet, eşleşme sorgunun herhangi bir yerinden yapılır",
+        "Hayır, eşleşme yalnızca sorgunun başından (prefix) yapılır",
+        "Evet, çünkü spell check desteklenir",
+        "Sadece büyük harfle yazılırsa"
+      ],
+      "answer": 1,
+      "explain": "Diyalogda eşleşmenin yalnızca sorgunun başında desteklendiği netleştirilir. Spell check/autocorrect desteklenmez ve tüm sorgular küçük harflidir; bu yüzden diğer seçenekler kapsam dışıdır."
+    },
+    {
+      "q": "10 milyon DAU, kişi başı günde 10 arama ve sorgu başına ortalama 20 istek varsayımıyla yaklaşık QPS ve tepe QPS nedir?",
+      "options": [
+        "~2.400 ve ~4.800",
+        "~240.000 ve ~480.000",
+        "~24.000 ve ~240.000",
+        "~24.000 ve ~48.000"
+      ],
+      "answer": 3,
+      "explain": "10.000.000 × 10 × 20 / 86.400 ≈ 23.150; bölüm bunu ~24.000'e yuvarlar. Tepe QPS = 2 × QPS ≈ 48.000. '~24.000 ve ~240.000' seçeneği tepeyi 2 yerine 10 kat alır; diğer ikisi ise QPS'i 10 kat küçük ya da büyük hesaplar."
+    },
+    {
+      "q": "Günlük sorguların %20'si yeni ve sorgu başına 20 byte ise depolamaya günde ne kadar yeni veri eklenir?",
+      "options": [
+        "0,04 GB",
+        "4 GB",
+        "0,4 GB",
+        "40 GB"
+      ],
+      "answer": 2,
+      "explain": "10M × 10 × 20 byte × 0,2 = 400.000.000 byte = 0,4 GB. Burada sorgu sayısı (karakter başına istek değil) ile çarpılır; istek sayısını kullanmak hatalı büyük sonuç verir."
+    },
+    {
+      "q": "Table 13-2'ye göre (tree 10, try 29, true 35, toy 14, wish 25, win 50) kullanıcı 'tr' yazdığında k = 2 için temel trie algoritması ne döndürür?",
+      "options": [
+        "true: 35, try: 29",
+        "tree: 10, true: 35",
+        "win: 50, true: 35",
+        "try: 29, toy: 14"
+      ],
+      "answer": 0,
+      "explain": "'tr' alt ağacındaki geçerli sorgular tree 10, true 35, try 29'dur; sıralayıp ilk 2'yi alınca true 35 ve try 29 çıkar. win 'tr' ile başlamaz, toy ise 'to' dalındadır."
+    },
+    {
+      "q": "Temel trie ile top k algoritmasının zaman karmaşıklığı nedir (p: prefix uzunluğu, c: çocuk sayısı)?",
+      "options": [
+        "O(1)",
+        "O(n log n)",
+        "O(p) + O(c) + O(c log c)",
+        "O(p × c)"
+      ],
+      "answer": 2,
+      "explain": "Üç adımın toplamı: prefix'i bul O(p), alt ağacı dolaş O(c), sırala O(c log c). O(1) ancak iki optimizasyon (prefix sınırı ve düğümde top k önbelleği) uygulandıktan sonra elde edilir."
+    },
+    {
+      "q": "Her düğümde top 5 sorguyu önbelleğe almanın bedeli nedir ve bölüm buna nasıl bakar?",
+      "options": [
+        "Doğruluk kaybı; kabul edilemez bulur",
+        "Çok fazla alan gerektirir; hızlı yanıt önemli olduğu için alanı zamana takas etmeye değer bulur",
+        "Yazma işlemlerini imkânsız hale getirir; sadece okuma için önerir",
+        "CPU kullanımını artırır; GPU kullanmayı önerir"
+      ],
+      "answer": 1,
+      "explain": "Bölüm açıkça bu tasarımın her düğümde top listeleri tuttuğu için çok yer kapladığını, ama hızlı yanıt çok önemli olduğu için space-for-time takasının değerli olduğunu söyler."
+    },
+    {
+      "q": "Prefix uzunluğunu (ör. 50 karakter) sınırlamak neyi sağlar?",
+      "options": [
+        "Trie'nin depolama boyutunu yarıya indirir",
+        "Spell check'i mümkün kılar",
+        "Önbellek isabet oranını %100 yapar",
+        "'Prefix'i bul' adımını O(p)'den O(1)'e indirir"
+      ],
+      "answer": 3,
+      "explain": "Kullanıcılar nadiren uzun sorgu yazdığından p küçük bir sabit kabul edilir; böylece prefix bulma O(küçük sabit) = O(1) olur. Depolama veya önbellek isabetiyle doğrudan ilgisi yoktur."
+    },
+    {
+      "q": "Trie'yi her arama sorgusunda gerçek zamanlı güncellemek neden pratik değildir?",
+      "options": [
+        "Günde milyarlarca sorguda güncelleme query service'i yavaşlatır ve top öneriler zaten sık değişmez",
+        "Trie veri yapısı güncellemeyi desteklemez",
+        "Gerçek zamanlı güncelleme yalnızca İngilizce dışı dillerde çalışır",
+        "Analytics logları indeksli olduğu için gereksizdir"
+      ],
+      "answer": 0,
+      "explain": "Bölümün iki gerekçesi: milyarlarca sorguda trie güncellemek query service'i ciddi şekilde yavaşlatır ve trie kurulduktan sonra top öneriler pek değişmez. Analytics logları aksine indekssiz ve append-only'dir."
+    },
+    {
+      "q": "Yeniden tasarlanan veri toplama boru hattının doğru sırası hangisidir?",
+      "options": [
+        "Workers → Analytics Logs → Trie Cache → Aggregators → Trie DB",
+        "Analytics Logs → Aggregators → Aggregated Data → Workers → Trie DB → (haftalık snapshot) Trie Cache",
+        "Trie Cache → Trie DB → Workers → Aggregators → Analytics Logs",
+        "Aggregators → Analytics Logs → Workers → Trie Cache → Trie DB"
+      ],
+      "answer": 1,
+      "explain": "Ham loglar aggregator'larda toplulaştırılır, aggregated data'ya yazılır, worker'lar trie'yi kurup Trie DB'ye yazar; Trie Cache DB'nin haftalık snapshot'ını alır."
+    },
+    {
+      "q": "Trie düğümünde 'beer' sorgusunun frekansı 10'dan 30'a çıkarılırsa (Seçenek 2: doğrudan düğüm güncelleme) ne yapılmalıdır?",
+      "options": [
+        "Sadece 'beer' düğümü güncellenir",
+        "Sadece kök düğüm güncellenir",
+        "Tüm trie silinip baştan kurulur",
+        "'beer' düğümü ve köke kadar tüm ataları güncellenir, çünkü atalar çocukların top sorgularını saklar"
+      ],
+      "answer": 3,
+      "explain": "Atalar alt düğümlerin top listelerini tuttuğu için güncelleme köke kadar yayılmalıdır (bee, be, b). Tüm trie'yi baştan kurmak Seçenek 1'dir (haftalık), tek düğüm güncellemesi değil."
+    },
+    {
+      "q": "Şiddet içeren bir öneri hemen kaldırılmak isteniyor. Bölümün yaklaşımı nedir?",
+      "options": [
+        "Trie Cache'in önüne filtre katmanı koyup öneriyi süzmek ve veritabanından asenkron olarak fiziksel biçimde silmek",
+        "Trie'yi anında baştan kurmak",
+        "Öneriyi sadece tarayıcı önbelleğinden silmek",
+        "Kullanıcılardan öneriyi görmezden gelmelerini istemek"
+      ],
+      "answer": 0,
+      "explain": "Filtre katmanı esnek kurallarla istenmeyen sonuçları hemen süzer; ayrıca öneri DB'den asenkron silinir ki sonraki güncelleme döngüsünde trie doğru veriyle kurulsun."
+    },
+    {
+      "q": "İlk harfe göre sharding'de 'c' ile başlayan sorgular 'x' ile başlayanlardan çok daha fazla olduğu için shard'lar dengesiz. Bölümün önerdiği iyileştirme nedir?",
+      "options": [
+        "Shard sayısını her zaman 26'ya sabitlemek",
+        "Sorguları rastgele shard'lara dağıtmak",
+        "Geçmiş veri dağılımını analiz edip shard map manager ile akıllı aralıklar kullanmak (ör. 's' tek shard, 'u'–'z' bir shard)",
+        "Trie'yi tamamen tarayıcıda saklamak"
+      ],
+      "answer": 2,
+      "explain": "Bölüm, tarihsel dağılıma göre aralık belirlemeyi ve satırların yerini tutan bir lookup veritabanı olarak shard map manager kullanmayı önerir; örnekte 's' ile 'u'–'z' toplamı benzer hacimde olduğu için iki dengeli shard çıkar."
+    }
+  ],
+  "interview_tips": [
+    "Step 1'de kapsamı netleştir: sadece prefix eşleşme mi, kaç öneri (5), sıralama ölçütü (geçmiş sıklık), spell check, dil, büyük harf/özel karakter, DAU (10M).",
+    "Tahminleri yüksek sesle yap: 24.000 QPS, tepe 48.000, günde 0,4GB yeni veri; her karakterin ayrı istek olduğunu ('dinner' = 6 istek) vurgula.",
+    "Önce basit tasarımı (frekans tablosu + SQL LIKE/ORDER BY/LIMIT 5) göster, sonra büyük veride DB'nin darboğaz olacağını söyleyip trie'ye geç.",
+    "Trie'nin temelini kısa tut; bölüm bunun daha çok veri yapısı sorusu olduğunu söyler. Asıl puan getiren kısım iki optimizasyon: prefix uzunluk sınırı ve düğümde top k önbelleği (space-for-time).",
+    "Veri toplama için gerçek zamanlı güncellemenin neden kötü olduğunu açıkla; gerçek zamanlı sonuçların ürün için önemli olup olmadığını mülakatçıya sor (bölüm haftalık yeniden kurulum varsayar).",
+    "Trie DB için iki seçeneği (document store snapshot vs. prefix→değer KV) karşılaştır.",
+    "Query service optimizasyonlarını unutma: AJAX, tarayıcı önbelleği (cache-control: private, max-age=3600) ve data sampling.",
+    "Trie operasyonlarını (create, update, delete) ayrı ayrı anlat; düğüm güncellemesinde ataların da güncellenmesi gerektiğini ve filtre katmanını belirt.",
+    "Ölçeklemede ilk harfe göre sharding'in dengesizlik sorununu kendin dile getir ve shard map manager çözümünü öner.",
+    "Wrap-up soruları için hazırlıklı ol: çoklu dil (Unicode), ülkeye özel trie'ler (CDN'de), trend sorgular (sharding ile çalışma kümesini küçültme, yakın tarihli sorgulara ağırlık, stream processing: Hadoop MapReduce, Spark Streaming, Storm, Kafka)."
+  ],
+  "glossary": [
+    {
+      "term": "Autocomplete / typeahead",
+      "tr": "Kullanıcı yazarken olası sorguları öneren özellik; search-as-you-type veya incremental search de denir."
+    },
+    {
+      "term": "Top k",
+      "tr": "Belirli bir prefix için en popüler k sonuç."
+    },
+    {
+      "term": "Prefix",
+      "tr": "Bir dizginin baş kısmı; ör. 'tw', 'twitter'ın prefix'idir."
+    },
+    {
+      "term": "Trie (prefix tree)",
+      "tr": "Dizgileri ortak önekleri paylaşarak saklayan ağaç veri yapısı."
+    },
+    {
+      "term": "Frequency table",
+      "tr": "Her sorgunun kaç kez arandığını tutan tablo."
+    },
+    {
+      "term": "Stuttering",
+      "tr": "Öneriler geç geldiğinde arayüzde hissedilen takılma."
+    },
+    {
+      "term": "Data gathering service",
+      "tr": "Kullanıcı sorgularını toplayıp trie'yi besleyen servis."
+    },
+    {
+      "term": "Query service",
+      "tr": "Bir prefix için en popüler önerileri döndüren servis."
+    },
+    {
+      "term": "Analytics logs",
+      "tr": "Ham arama sorgularının append-only, indekssiz kaydı."
+    },
+    {
+      "term": "Aggregator",
+      "tr": "Ham veriyi işlenebilir özet biçimine (ör. haftalık frekans) getiren bileşen."
+    },
+    {
+      "term": "Worker",
+      "tr": "Düzenli aralıklarla asenkron işler yapan sunucu; burada trie'yi kurar."
+    },
+    {
+      "term": "Trie Cache",
+      "tr": "Trie'yi hızlı okuma için bellekte tutan dağıtık önbellek."
+    },
+    {
+      "term": "Trie DB",
+      "tr": "Trie'nin kalıcı olarak saklandığı veritabanı."
+    },
+    {
+      "term": "Document store",
+      "tr": "Serileştirilmiş belgeleri saklayan NoSQL veritabanı türü (ör. MongoDB)."
+    },
+    {
+      "term": "Serialization",
+      "tr": "Bir veri yapısını saklanabilir/taşınabilir bir biçime dönüştürme."
+    },
+    {
+      "term": "Snapshot",
+      "tr": "Verinin belirli bir andaki tam kopyası."
+    },
+    {
+      "term": "Cache miss",
+      "tr": "İstenen verinin önbellekte bulunamaması."
+    },
+    {
+      "term": "AJAX",
+      "tr": "Sayfayı yenilemeden arka planda istek gönderip yanıt alma tekniği."
+    },
+    {
+      "term": "Cache-Control: private, max-age",
+      "tr": "Yanıtın yalnızca tek kullanıcının önbelleğinde ve belirtilen saniye kadar saklanabileceğini söyleyen HTTP başlığı."
+    },
+    {
+      "term": "Data sampling",
+      "tr": "Her isteği değil, her N istekten birini kaydetme."
+    },
+    {
+      "term": "Filter layer",
+      "tr": "İstenmeyen önerileri kurallara göre süzen katman."
+    },
+    {
+      "term": "Sharding",
+      "tr": "Veriyi birden çok sunucuya bölerek saklama."
+    },
+    {
+      "term": "Shard map manager",
+      "tr": "Hangi verinin hangi shard'da olduğunu tutan lookup bileşeni."
+    },
+    {
+      "term": "Unicode",
+      "tr": "Dünyadaki tüm yazı sistemlerinin karakterlerini kapsayan kodlama standardı."
+    },
+    {
+      "term": "CDN",
+      "tr": "İçeriği kullanıcılara yakın sunuculardan dağıtan ağ; burada ülkeye özel trie'leri barındırmak için."
+    },
+    {
+      "term": "Stream processing",
+      "tr": "Sürekli üretilen veriyi akarken işleme; ör. Spark Streaming, Storm, Kafka."
+    },
+    {
+      "term": "Ranking model",
+      "tr": "Önerilerin sırasını belirleyen puanlama yöntemi (ör. yakın tarihli sorgulara ağırlık)."
+    }
+  ]
+}

@@ -1,0 +1,1007 @@
+{
+  "id": 15,
+  "title_en": "Design Google Drive",
+  "title_tr": "Bulut Kasası: Her Cihazda Aynı Dosya",
+  "tagline": "Bu leveli bitirdiğinde dosyaları bloklara bölen, sadece değişeni gönderen, çakışmaları çözen ve her cihazı anında senkron tutan bir bulut depolama servisini tasarlayabileceksin.",
+  "story": "Yeni bulut depolama girişimi 'Dosyapp'in kurucu mimarısın. İlk gün tek bir sunucu ve 1TB diskle yola çıktın; bir sabah ekranda 'sadece 10MB yer kaldı' alarmı yanıp sönüyor ve 10 milyon kullanıcı dosyasını bekliyor! Görevin; tek sunucudan başlayıp hiçbir dosyayı kaybetmeyen, mobil kotayı yemeyen, laptoptaki değişikliği saniyeler içinde telefona taşıyan dev bir kasa inşa etmek. Veri kaybı = oyun biter, kaptan!",
+  "builds_on": [
+    "ch01 single-server → scale: Bölüm, tek sunucudan başlayıp adım adım ölçeklenme egzersizini bilinçli olarak tekrar ediyor.",
+    "ch01 load-balancer + stateless-web-tier: API sunucuları stateless; biri düşünce load balancer trafiği diğerlerine aktarır.",
+    "ch01 database-replication (master/slave) ve sharding: Metadata DB replicated + sharded; master düşerse slave terfi eder; dosyalar user_id ile shard'lanır.",
+    "ch01 cache-tier: Metadata cache ve onun DB ile tutarlılığı (invalidate on write).",
+    "ch01 message-queue: Offline backup queue, çevrimdışı istemcilerin değişiklikleri sonradan almasını sağlar.",
+    "ch02 back-of-the-envelope: 500 PB toplam alan, ~240 upload QPS ve 480 peak QPS hesapları.",
+    "ch06 consistency modelleri: Strong vs eventual consistency kavramı burada metadata cache/DB için uygulanıyor.",
+    "ch12 long-polling vs WebSocket: Chat sisteminde öğrenilen bağlantı seçenekleri, burada notification service için yeniden tartılıyor.",
+    "ch14 blob/cloud storage ve resumable upload: Büyük dosyaları bulut depolamaya güvenli ve kesintiye dayanıklı yükleme fikri."
+  ],
+  "concepts": [
+    {
+      "id": "drive-scope",
+      "name": "Requirements & scope — Bulut depolamada kapsam",
+      "explain": "Bulut depolama ve senkronizasyon servisi; belge, fotoğraf, video gibi dosyaları bulutta saklayıp her bilgisayar, telefon ve tabletten erişmeyi ve paylaşmayı sağlar. Kapsam soruları şunları netleştirir: en önemli özellikler yükleme/indirme, dosya senkronizasyonu ve bildirimler; hem mobil hem web uygulaması var; her dosya türü destekleniyor; depodaki dosyalar şifreli olmalı; dosya boyutu en fazla 10GB; 10M DAU. Odaklanılan özellikler: dosya ekleme (en kolayı sürükle-bırak), indirme, cihazlar arası senkronizasyon, revizyon geçmişini görme, paylaşma, dosya düzenlendiğinde/silindiğinde/paylaşıldığında bildirim. Birden fazla kişinin aynı belgeyi eşzamanlı düzenlediği ortak belge düzenleme kapsam dışıdır.",
+      "key_points": [
+        "Çekirdek: upload/download, file sync, notifications",
+        "Mobil + web; her dosya tipi; depoda şifreleme",
+        "Dosya limiti 10GB; 10M DAU",
+        "Özellikler: ekle (drag & drop), indir, senkronize et, revizyonları gör, paylaş, bildir",
+        "Kapsam dışı: eşzamanlı ortak belge düzenleme (collaborative editing)"
+      ],
+      "analogy": "Her şubesinden aynı kasaya erişilen bir banka: hangi şubeye gidersen git hesabın aynı görünür; ama birlikte bir çeki aynı anda doldurmak bu bankanın işi değil.",
+      "visual": "Ortada bulut kasası; çevresinde laptop, telefon, tablet. Bir dosya ikonu laptoptan kasaya sürüklenince diğer cihazlarda da belirir. Kapsam dışı 'ortak düzenleme' kartı soluk ve üstü çizili gösterilir."
+    },
+    {
+      "id": "drive-nfr",
+      "name": "Non-functional requirements — Güvenilirlik, hız, bant, ölçek, erişilebilirlik",
+      "explain": "Bir depolama sisteminde işlevsel olmayan gereksinimler en az özellikler kadar önemlidir. Reliability: veri kaybı kabul edilemez, sistemin bir numaralı kuralı budur. Fast sync: senkronizasyon yavaşsa kullanıcı sabrı tükenir ve ürünü bırakır. Bandwidth usage: gereksiz ağ trafiği, özellikle mobil veri paketindeki kullanıcıyı mutsuz eder. Scalability: yüksek trafik hacmini kaldırabilmeli. High availability: bazı sunucular kapalı, yavaş ya da beklenmedik ağ hatası yaşıyor olsa bile kullanıcı sistemi kullanabilmeli.",
+      "key_points": [
+        "Reliability: veri kaybı asla",
+        "Fast sync: yavaş senkron = kullanıcı kaybı",
+        "Bandwidth: mobil kotayı boşa harcama",
+        "Scalability: yüksek trafik",
+        "High availability: sunucu arızasında bile hizmet",
+        "Tasarımı ilginç kılan üçlü (wrap-up özeti): güçlü tutarlılık + düşük bant kullanımı + hızlı senkron"
+      ],
+      "analogy": "Bir kasa şirketi için kilidin sağlamlığı (güvenilirlik), kapının hızlı açılması (sync hızı), anahtar teslimatının ucuz olması (bant) ve şubelerden biri kapalıyken diğerlerinin açık olması (HA) aynı anda gerekir.",
+      "visual": "Beş gösterge kadranı: Reliability, Sync Speed, Bandwidth, Scalability, Availability. Simülasyondaki her tasarım kararı (delta sync, replikasyon, long polling vb.) bu kadranları canlı olarak oynatır."
+    },
+    {
+      "id": "drive-estimation",
+      "name": "Back-of-the-envelope — Alan ve QPS tahmini",
+      "explain": "Varsayımlar: 50 milyon kayıtlı kullanıcı ve 10 milyon DAU; her kullanıcıya 10GB ücretsiz alan; kullanıcı başı günde 2 dosya yükleme; ortalama dosya 500KB; okuma/yazma oranı 1:1. Buradan ayrılan toplam alan 50 milyon x 10GB = 500 petabayt eder. Upload API için QPS = 10 milyon x 2 / 24 saat / 3600 saniye ≈ 240 (tam hesap ~231, bölüm yuvarlak olarak ~240 alır). Zirve QPS bunun iki katı, yani 480 kabul edilir.",
+      "key_points": [
+        "50M kayıtlı, 10M DAU, kişi başı 10GB ücretsiz",
+        "Günde 2 upload/kullanıcı, ortalama 500KB, okuma:yazma = 1:1",
+        "Toplam ayrılan alan: 50M x 10GB = 500 PB",
+        "Upload QPS ≈ 10M x 2 / 86400 ≈ 240",
+        "Peak QPS = 2 x QPS = 480"
+      ],
+      "analogy": "50 milyon kişiye 10'ar metrekare depo vaat eden bir depolama şirketi; herkes depoyu doldurmasa da kâğıt üzerinde 500 milyon metrekare taahhüt var.",
+      "visual": "Bir hesap makinesi animasyonu: 50M kullanıcı ikonları 10GB'lık kutulara dönüşüp dev bir 500PB küpü oluşturur. Altta bir saat ikonu etrafında günde 20M yükleme oku saniyelere yayılır ve ~240 QPS sayacı belirir; 'zirve' butonu 480'e çıkarır."
+    },
+    {
+      "id": "single-server-start",
+      "name": "Single server setup & namespaces — Tek sunucudan başlamak",
+      "explain": "Bölüm doğrudan büyük diyagramı çizmek yerine her şeyi tek sunucuda kurup adım adım milyonlarca kullanıcıya ölçeklemeyi seçer. Başlangıç kurulumu: dosya yükleme/indirme için bir web sunucusu (Apache), kullanıcı, oturum ve dosya bilgisi gibi metadata için bir veritabanı (MySQL) ve dosyalar için 1TB'lık bir depolama alanı. Kök dizin drive/ altında her kullanıcı için bir dizin vardır; bunlara namespace denir ve o kullanıcının tüm yüklediği dosyaları içerir. Sunucudaki dosya adı orijinal adla aynı tutulur; her dosya veya klasör namespace ile göreli yol (relative path) birleştirilerek benzersiz şekilde tanımlanır (ör. drive/user1/recipes/...).",
+      "key_points": [
+        "Web server (Apache) + DB (MySQL) + 1TB disk",
+        "drive/ kök dizini; altında kullanıcı başına namespace",
+        "Dosya adı sunucuda orijinal adla aynı",
+        "Benzersiz kimlik = namespace + relative path",
+        "Basit ama ölçeklenmez ve SPOF"
+      ],
+      "analogy": "Apartmanın bodrumundaki tek bir depo odası: herkesin adına bir raf (namespace) var; oda dolunca kimse yeni kutu koyamaz.",
+      "visual": "Tek bir sunucu kutusunun içinde üç bölme (web, DB, disk). Disk bölmesinde drive/ klasör ağacı: user1 (recipes, chicken_soup.txt), user2 (football.mov, sports.txt), user3 (best_pic_ever.png). Klasör ağacı genişletilebilir; dosyalar yüklendikçe 1TB doluluk çubuğu kırmızıya ilerler ve '10MB kaldı' alarmı çalar."
+    },
+    {
+      "id": "drive-apis",
+      "name": "APIs — Upload, download, list_revisions",
+      "explain": "Temelde üç API gerekir. 1) Upload: iki tür desteklenir; küçük dosyalar için simple upload, büyük ve ağ kesintisi ihtimali yüksek dosyalar için resumable upload. Örnek uç nokta: https://api.example.com/files/upload?uploadType=resumable; parametreler uploadType=resumable ve data (yüklenecek yerel dosya). 2) Download: https://api.example.com/files/download, parametre path (ör. /recipes/soup/best_soup.txt). 3) Get file revisions: https://api.example.com/files/list_revisions, parametreler path (geçmişi istenen dosya) ve limit (dönülecek en fazla revizyon sayısı, örnekte 20). Tüm API'ler kullanıcı kimlik doğrulaması ister ve HTTPS kullanır; SSL, istemci ile backend arasındaki veri aktarımını korur.",
+      "key_points": [
+        "POST/upload: simple (küçük dosya) veya resumable (büyük dosya, kesinti riski)",
+        "uploadType=resumable, data=yerel dosya",
+        "download: path parametresi",
+        "list_revisions: path + limit (ör. 20)",
+        "Hepsi authentication + HTTPS (SSL) gerektirir"
+      ],
+      "analogy": "Bir arşiv memurunun üç penceresi: 'teslim al', 'teslim et' ve 'bu belgenin eski sürümlerini göster'; her pencerede önce kimlik kontrolü yapılır.",
+      "visual": "Üç gişe penceresi kartı (upload, download, list_revisions). Öğrenci istek parametrelerini sürükleyerek doldurur (path, limit, uploadType); eksik ya da yanlış parametrede gişe kırmızı yanar. Her istek bir kilit (HTTPS) tünelinden geçerek sunucuya ulaşır."
+    },
+    {
+      "id": "resumable-upload",
+      "name": "Resumable upload — Kaldığı yerden devam eden yükleme",
+      "explain": "Büyük dosyalarda ağ kesintisi ihtimali yüksektir ve her kesintide baştan başlamak hem zaman hem bant israfıdır. Resumable upload üç adımda çalışır: önce bir başlangıç isteği gönderilip resumable URL alınır; ardından veri yüklenir ve yükleme durumu izlenir; yükleme kesilirse kaldığı yerden devam ettirilir. Küçük dosyalarda bu ek adımlara gerek olmadığı için simple upload yeterlidir.",
+      "key_points": [
+        "Adım 1: resumable URL'yi almak için ilk istek",
+        "Adım 2: veriyi yükle, durumu izle",
+        "Adım 3: kesinti olursa devam et (resume)",
+        "Büyük dosya + kesinti riski → resumable; küçük dosya → simple"
+      ],
+      "analogy": "Uzun bir kitabı okurken araya ayraç koymak; uyuyakalsan da ertesi gün ilk sayfadan değil kaldığın sayfadan devam edersin.",
+      "visual": "Bir ilerleme çubuğu %62'de 'ağ koptu' şimşeğiyle durur. Simple modda çubuk %0'a düşer; resumable modda çubuk %62'de bekler, bağlantı gelince oradan devam eder. Altta harcanan toplam bant sayacı iki modu karşılaştırır."
+    },
+    {
+      "id": "move-away-single-server",
+      "name": "Sharding & Amazon S3 — Tek sunucudan kurtulmak",
+      "explain": "Dosyalar arttıkça disk dolar ve kullanıcılar yükleme yapamaz hale gelir. İlk akla gelen çözüm veriyi birden çok depolama sunucusuna shard'lamaktır; örnekte sharding user_id'ye göre yapılır. Yangın söner ama depolama sunucusu çökerse veri kaybı riski sürer. Çözüm olarak dosyalar, yüksek ölçeklenebilirlik, erişilebilirlik, güvenlik ve performans sunan bir nesne depolama servisi olan Amazon S3'e taşınır. S3 hem same-region hem cross-region replication destekler; region, bulut sağlayıcının veri merkezlerinin bulunduğu coğrafi bölgedir. Fazladan kopyalar farklı bölgelerde tutularak veri kaybına karşı korunulur ve erişilebilirlik sağlanır. Bucket, dosya sistemindeki bir klasör gibidir.",
+      "key_points": [
+        "İlk yangın söndürme: user_id ile sharding",
+        "Risk: depolama sunucusu çökerse veri kaybı",
+        "Amazon S3: object storage; ölçek, erişilebilirlik, güvenlik, performans",
+        "Same-region ve cross-region replication",
+        "Region = veri merkezlerinin olduğu coğrafi alan; bucket = klasör benzeri",
+        "Hikâye: 'yalnızca 10MB kaldı' alarmı → gece boyu sharding → veri kaybı korkusu → S3'e geçiş"
+      ],
+      "analogy": "Değerli belgelerini önce evdeki üç ayrı çekmeceye bölmek (sharding), sonra hem şehrindeki hem başka şehirdeki banka kasalarına kopyasını koymak (cross-region replication).",
+      "visual": "Tek disk dolunca üç disk sunucusuna bölünür (user_id mod 3 renkleriyle). Ardından bir disk 'patlar' ve o renkteki dosyalar kaybolur (kırmızı uyarı). 'S3'e taşı' butonuyla dosyalar bir bucket'a akar; harita üzerinde aynı bölgede ve farklı bölgede kopyalar belirir; bir bölge kararınca dosya diğer bölgeden gelir."
+    },
+    {
+      "id": "decoupled-architecture",
+      "name": "Decoupling: LB, web servers, metadata DB, file storage — Bileşenleri ayırmak",
+      "explain": "Benzer krizleri önlemek için dört iyileştirme yapılır. Load balancer: ağ trafiğini eşit dağıtır ve bir web sunucusu düşerse trafiği yeniden dağıtır. Web servers: load balancer eklenince yüke göre kolayca eklenip çıkarılabilir. Metadata database: tek hata noktası olmaması için veritabanı sunucudan dışarı taşınır, erişilebilirlik ve ölçek için replication ve sharding kurulur. File storage: dosyalar S3'te tutulur ve erişilebilirlik ile dayanıklılık için iki ayrı coğrafi bölgeye replike edilir. Sonuçta web sunucuları, metadata veritabanı ve dosya depolama tek sunucudan ayrıştırılmış olur.",
+      "key_points": [
+        "Load balancer: eşit dağıtım + arızada yeniden yönlendirme",
+        "Web servers: yüke göre ekle/çıkar",
+        "Metadata DB: ayrı sunucu, replication + sharding (SPOF yok)",
+        "File storage: S3, iki coğrafi bölgede replika",
+        "Sonuç: web, DB ve depolama birbirinden ayrık"
+      ],
+      "analogy": "Her şeyi tek odada yapan bir esnaf dükkânından; vitrin, kasa, depo ve muhasebesi ayrı katlarda olan, her birinin yedeği bulunan bir alışveriş merkezine geçmek.",
+      "visual": "Tek sunucu kutusu 'patlama' efektiyle dört parçaya ayrılır ve yerlerine kayar: Load balancer en üstte, altında çoğaltılabilir web sunucuları, yanda replike/sharded metadata DB, en altta iki bölgeli S3 bucket'ları. Her parça üzerine gelince hangi sorunu çözdüğü yazar."
+    },
+    {
+      "id": "sync-conflict",
+      "name": "Sync conflicts — Senkronizasyon çakışması",
+      "explain": "Büyük bir depolama sisteminde iki kullanıcı aynı dosya ya da klasörü aynı anda değiştirdiğinde çakışma olur. Strateji basit: sistem tarafından ilk işlenen sürüm kazanır, sonra işlenen sürüm çakışma alır. Örnekte kullanıcı 1'in güncellemesi önce işlendiği için geçer; kullanıcı 2 çakışma uyarısı alır. Kullanıcı 2'ye her iki kopya gösterilir: kendi yerel kopyası ve sunucudaki en son sürüm (yerel kopya 'kullanıcı adı + conflicted copy + tarih' gibi bir isimle görünür). Kullanıcı 2 iki dosyayı birleştirmeyi (merge) ya da birini diğerinin üzerine yazmayı (override) seçebilir. Çok kişinin aynı belgeyi eşzamanlı düzenlerken senkron tutulması ayrıca zor bir problemdir (differential synchronization gibi teknikler bölümün referanslarında yer alır).",
+      "key_points": [
+        "Kural: ilk işlenen sürüm kazanır, sonraki conflict alır",
+        "Çakışan kullanıcıya iki kopya gösterilir: yerel kopya + sunucudaki son sürüm",
+        "Seçenekler: merge veya override",
+        "Eşzamanlı ortak düzenleme ayrı ve zor bir problem"
+      ],
+      "analogy": "Bir otel odasını aynı anda iki acente satmaya çalışır: sisteme ilk düşen rezervasyon geçer, ikinci acente 'oda doldu' uyarısı alır ve müşterisine alternatif (birleştir/değiştir) sunar.",
+      "visual": "İki kullanıcı figürü aynı belgeyi düzenleyip sunucuya gönderir; paketler yarışır. İlk varan yeşil 'synced' tikini alır, ikinci varana kırmızı 'Conflict' oku döner. Kullanıcı 2'nin ekranında iki dosya listelenir: orijinal ad ve yanında uyarı ikonlu 'conflicted copy' sürümü; 'Merge' ve 'Override' butonları çıkar."
+    },
+    {
+      "id": "block-servers",
+      "name": "Block servers & block storage — Dosyayı bloklara bölmek",
+      "explain": "Block server'lar blokları bulut depolamaya yükleyen sunuculardır. Block-level storage, dosyaları bulut ortamında blok bloklar halinde saklama teknolojisidir. Bir dosya birden çok bloğa bölünür; her bloğun benzersiz bir hash değeri vardır ve bu bilgiler metadata veritabanında tutulur. Her blok bağımsız bir nesne olarak depolama sisteminde (S3) saklanır; dosyayı yeniden kurmak için bloklar doğru sırada birleştirilir. Blok boyutu için referans olarak bilinen bir bulut depolama şirketinin değeri alınır: en fazla 4MB. Yeni bir dosya eklendiğinde block server dosyayı bloklara böler, her bloğu sıkıştırır, güvenlik için şifreler ve bulut depolamaya yükler. Üst seviye tasarımdaki iş bölümü de buna göredir: yükleme akışını block server'lar taşır; kimlik doğrulama, kullanıcı profilini yönetme, dosya metadata'sını güncelleme gibi geri kalan neredeyse her işi load balancer arkasındaki API sunucuları yapar.",
+      "key_points": [
+        "Dosya → bloklar (maks 4MB); her blok benzersiz hash",
+        "Blok hash'leri ve sırası metadata DB'de",
+        "Her blok S3'te bağımsız nesne",
+        "Yeniden kurma: blokları doğru sırada birleştir",
+        "İşlem hattı: split → compress → encrypt → upload",
+        "Upload işi block server'larda; geri kalan neredeyse her şey (auth, profil, metadata) API sunucularında"
+      ],
+      "analogy": "Büyük bir yapbozu parça parça numaralandırıp kutulara koymak; tabloyu yeniden kurmak için parçaları numara sırasıyla dizersin ve sadece değişen parçaları yenilersin.",
+      "visual": "Bir dosya bloğu 'Block server' makinesine girer: önce 4MB'lık dilimlere kesilir, her dilim bir pres (compress) altında küçülür, sonra kilit ikonu (encrypt) alır ve buluta uçar. Her dilimin üstünde kısa hash etiketi (ör. a3f9...) görünür; metadata DB tablosuna hash + sıra satırları eklenir."
+    },
+    {
+      "id": "delta-sync-compression",
+      "name": "Delta sync & compression — Sadece değişeni, sıkıştırarak gönder",
+      "explain": "Sık güncellenen büyük dosyalarda her değişiklikte dosyanın tamamını göndermek çok bant harcar. İki optimizasyon önerilir. Delta sync: dosya değiştiğinde yalnızca değişen bloklar senkronize edilir (bir senkronizasyon algoritmasıyla, rsync benzeri); örnekte 10 bloktan yalnızca blok 2 ve blok 5 değiştiği için sadece bu ikisi buluta yüklenir. Compression: bloklar dosya türüne göre uygun algoritmalarla sıkıştırılır; metin dosyaları için gzip ve bzip2, görüntü ve videolar için farklı algoritmalar gerekir. Block server'lar bu ağır işi üstlenir ve tüm dosya yerine sadece değişen blokları aktararak ağ trafiğinden tasarruf sağlar.",
+      "key_points": [
+        "Delta sync: sadece değişen bloklar gönderilir",
+        "Örnek: 10 bloktan blok 2 ve blok 5 değişti → yalnız ikisi yüklenir",
+        "Compression: dosya tipine göre algoritma (metin: gzip, bzip2)",
+        "Görüntü/video için farklı sıkıştırma algoritmaları",
+        "Sonuç: düşük bant, hızlı sync"
+      ],
+      "analogy": "Bir kitabın yeni baskısında sadece düzeltilen sayfaları basıp eskilerinin yerine takmak; bütün kitabı yeniden basmazsın.",
+      "visual": "10 blokluk ızgara (Block 1..10). Öğrenci bazı bloklara tıklayıp 'düzenler'; düzenlenen bloklar siyaha döner. 'Sync' basıldığında delta modunda yalnız siyah bloklar 'changed only' okuyla buluta uçar; delta kapalıyken 10 bloğun hepsi uçar. Üstte gönderilen MB sayacı iki modu karşılaştırır."
+    },
+    {
+      "id": "strong-consistency",
+      "name": "Strong consistency — Cache ve DB'de güçlü tutarlılık",
+      "explain": "Sistem varsayılan olarak strong consistency ister: aynı dosyanın aynı anda farklı istemcilerde farklı görünmesi kabul edilemez. Bu tutarlılık metadata cache ve veritabanı katmanlarında sağlanmalıdır. Bellek cache'leri varsayılan olarak eventual consistency kullanır, yani replikalar farklı veri tutabilir. Güçlü tutarlılık için iki şart vardır: cache replikalarındaki veri ile master tutarlı olmalı ve veritabanına yazıldığında cache invalidate edilerek cache ile DB'nin aynı değeri tutması sağlanmalıdır. İlişkisel veritabanları ACID (Atomicity, Consistency, Isolation, Durability) özelliklerini doğal olarak sağladığı için güçlü tutarlılık kolaydır; NoSQL veritabanları ACID'i varsayılan olarak desteklemez, bu özelliklerin senkronizasyon mantığına programatik olarak eklenmesi gerekir. Bu yüzden tasarımda ilişkisel veritabanı seçilir.",
+      "key_points": [
+        "Aynı dosya farklı istemcilerde farklı görünemez",
+        "Memory cache varsayılanı: eventual consistency",
+        "Şart 1: cache replikaları ile master tutarlı",
+        "Şart 2: DB yazımında cache invalidation",
+        "Relational DB: ACID yerleşik → tercih edilen",
+        "NoSQL: ACID'i elle uygulamak gerekir"
+      ],
+      "analogy": "Bir bankanın tüm şubelerinde hesap bakiyesinin aynı anda aynı görünmesi gerekir; bir şubede eski bakiye görünüyorsa ilan panosundaki eski kâğıdı (cache) hemen sökmen lazım.",
+      "visual": "Bir DB silindiri ve üç cache replikası. Öğrenci DB'ye yeni değer yazar; 'invalidate' kapalıysa bir istemci eski değeri (sarı) diğeri yeni değeri (yeşil) görür ve 'tutarsızlık' alarmı çalar. 'Invalidate on write' açıkken yazımla birlikte cache girdileri silinir ve tüm istemciler aynı değeri görür. Yanda ACID dört harfli rozet ilişkisel DB'ye yapışır."
+    },
+    {
+      "id": "metadata-schema",
+      "name": "Metadata database schema — Basitleştirilmiş tablo tasarımı",
+      "explain": "Şema yalnızca en önemli tabloları ve ilginç alanları içeren sade bir versiyondur. User tablosu kullanıcı adı, e-posta, profil fotoğrafı gibi temel bilgileri tutar. Device tablosu cihaz bilgisini tutar; push_id mobil push bildirimi göndermek ve almak için kullanılır ve bir kullanıcının birden fazla cihazı olabilir. Namespace bir kullanıcının kök dizinidir (şema şeklinde workspace tablosu: id, owner_id, is_shared, created_at). File tablosu en son dosyaya dair her şeyi tutar (dosya adı, relative path, klasör mü, son sürüm, checksum, workspace_id, oluşturulma ve son değişiklik zamanı). File_version tablosu dosyanın sürüm geçmişini tutar (file_id, device_id, version_number, last_modified); mevcut satırlar revizyon geçmişinin bütünlüğü için salt okunurdur. Block tablosu bir dosya bloğuyla ilgili her şeyi tutar (block_id, file_version_id, block_order); herhangi bir sürüm, bloklar doğru sırada birleştirilerek yeniden kurulabilir.",
+      "key_points": [
+        "user: kullanıcı temel bilgileri",
+        "device: push_id ile push bildirimi; kullanıcı başına çok cihaz",
+        "namespace/workspace: kullanıcının kök dizini",
+        "file: en son sürümle ilgili her şey (checksum, relative_path...)",
+        "file_version: sürüm geçmişi, satırlar read-only",
+        "block: block_order ile her sürüm yeniden kurulabilir"
+      ],
+      "analogy": "Bir kütüphane kataloğu: üye kartı (user), üyenin okuma cihazları (device), üyenin rafı (namespace), kitabın güncel baskısı (file), eski baskılar arşivi (file_version, değiştirilemez) ve her baskının sayfa listesi (block).",
+      "visual": "Altı tablo kartı ve aralarındaki ilişki çizgileri (user 1—* device, user 1—* workspace, workspace 1—* file, file 1—* file_version, file_version 1—* block, device 1—* file_version). Öğrenci bir file_version satırını düzenlemeye çalışınca kilit ikonu çıkar ('read-only'). Bir sürüm seçildiğinde ona bağlı bloklar block_order'a göre dizilerek dosyayı oluşturur."
+    },
+    {
+      "id": "upload-flow",
+      "name": "Upload flow — Metadata ve içerik paralel yükleme",
+      "explain": "Bir istemci dosya yüklediğinde iki istek paralel gönderilir; ikisi de istemci 1'den çıkar. Metadata kolu: istemci 1 yeni dosyanın metadata'sını eklemek için istek atar; metadata DB'ye kaydedilir ve dosyanın yükleme durumu 'pending' yapılır; notification service'e yeni dosya eklendiği bildirilir; notification service ilgili istemcileri (istemci 2) dosyanın yüklenmekte olduğundan haberdar eder. İçerik kolu: istemci 1 dosya içeriğini block server'lara yükler; block server'lar dosyayı bloklara bölüp sıkıştırır, şifreler ve bulut depolamaya yükler; yükleme bitince bulut depolama bir upload completion callback tetikler ve istek API sunucularına gider; metadata DB'de durum 'uploaded' olur; notification service bilgilendirilir ve o da istemci 2'ye dosyanın tamamen yüklendiğini bildirir. Dosya düzenleme akışı da buna benzer.",
+      "key_points": [
+        "İki paralel istek: add file metadata + upload to cloud storage",
+        "Durum makinesi: pending → uploaded",
+        "Bulut depolama upload completion callback → API servers",
+        "Notification service iki kez haber verir: 'yükleniyor' ve 'tamamen yüklendi'",
+        "Edit akışı benzer"
+      ],
+      "analogy": "Bir kargo gönderirken önce takip numarası sisteme 'hazırlanıyor' olarak düşer ve alıcıya SMS gider; kargo depoya ulaşınca durum 'teslim edildi'ye döner ve alıcıya ikinci SMS gelir.",
+      "visual": "Sıralı diyagram (sequence diagram) animasyonu: dikey hatlar Client 1, Block servers, Cloud storage, API servers, Metadata DB, Notification service, Client 2. İki renkli ok dizisi aynı anda ilerler: mavi metadata oku (1→4) ve turuncu içerik oku (2.1→2.6). Metadata DB'deki dosya satırının status hücresi 'pending'ten 'uploaded'a döner; Client 2'ye iki bildirim balonu düşer."
+    },
+    {
+      "id": "download-flow",
+      "name": "Download flow — Değişikliği diğer cihaza indirmek",
+      "explain": "İndirme akışı, dosya başka bir yerde eklendiğinde ya da düzenlendiğinde tetiklenir. İstemcinin bunu öğrenmesinin iki yolu vardır: istemci çevrimiçiyse notification service ona bir yerde değişiklik olduğunu ve en son veriyi çekmesi gerektiğini bildirir; çevrimdışıysa değişiklik bilgisi saklanır (offline backup queue / cache) ve istemci tekrar çevrimiçi olunca son değişiklikleri çeker. Değişikliği öğrenen istemci önce API sunucuları üzerinden metadata'yı ister, sonra dosyayı kurmak için blokları indirir. Ayrıntılı sıra: bildirim gelir; istemci metadata ister; API sunucuları metadata DB'den değişikliklerin metadata'sını çeker ve döner; istemci metadata'yı alınca block server'lardan blok ister; block server'lar blokları bulut depolamadan indirir; istemci tüm yeni blokları indirip dosyayı yeniden kurar.",
+      "key_points": [
+        "Tetikleyici: dosya başka yerde eklendi/düzenlendi",
+        "Çevrimiçi → notification service haber verir",
+        "Çevrimdışı → değişiklik saklanır, bağlanınca çekilir",
+        "Önce metadata (API servers + metadata DB), sonra bloklar (block servers + cloud storage)",
+        "İstemci yeni bloklarla dosyayı yeniden kurar"
+      ],
+      "analogy": "Bir dizi takip uygulaması 'yeni bölüm var' bildirimi atar; önce bölüm bilgisine (metadata) bakarsın, sonra bölümü parça parça indirirsin.",
+      "visual": "9 adımlı numaralı ok animasyonu: Notification → Client 2 (1), Client 2 → API servers (2), API → Metadata DB (3), DB → API (4), API → Client 2 (5), Client 2 → Block servers (6), Block servers → Cloud storage (7), Cloud storage → Block servers (8), Block servers → Client 2 (9). Son adımda bloklar istemcide yapboz gibi birleşir. Çevrimdışı modda istemci gri; bildirim offline queue'ya düşer ve cihaz açılınca akış başlar."
+    },
+    {
+      "id": "notification-service",
+      "name": "Notification service: long polling vs WebSocket",
+      "explain": "Dosya tutarlılığını korumak için yerelde yapılan her değişiklik çakışmaları azaltmak amacıyla diğer istemcilere bildirilmelidir. Notification service, olaylar oldukça veriyi istemcilere aktaran bir publisher/subscriber sistemidir. İki seçenek var: long polling (bilinen bir bulut depolama şirketi bunu kullanır) ve WebSocket (istemci-sunucu arasında kalıcı, çift yönlü bağlantı). İkisi de çalışır ama long polling seçilir, çünkü: bildirim iletişimi çift yönlü değildir, sunucu istemciye dosya değişikliğini söyler, tersi gerekmez; WebSocket sohbet uygulaması gibi gerçek zamanlı çift yönlü iletişime uygundur, oysa burada bildirimler seyrek ve patlamasızdır. Long polling'de her istemci notification service'e bir long poll bağlantısı açar; bir dosyada değişiklik algılanırsa istemci bağlantıyı kapatır, bu da metadata sunucusuna bağlanıp en son değişiklikleri indirmesi gerektiği anlamına gelir. Yanıt alındıktan veya bağlantı zaman aşımına uğradıktan sonra istemci hemen yeni bir istek göndererek bağlantıyı açık tutar.",
+      "key_points": [
+        "Pub/sub: dosya eklendi/düzenlendi/silindi → ilgili istemcilere haber",
+        "Long polling seçildi: iletişim tek yönlü, bildirimler seyrek",
+        "WebSocket: kalıcı, çift yönlü; chat gibi gerçek zamanlı işler için",
+        "Değişiklik varsa bağlantı kapanır → istemci metadata sunucusundan son değişiklikleri çeker",
+        "Yanıt veya timeout sonrası hemen yeni long poll isteği"
+      ],
+      "analogy": "Long polling, kargo şubesinde 'paketim gelince haber verin' deyip bekleme salonunda oturmak; paket gelince çağrılırsın, gidip alırsın ve tekrar sıraya oturursun. WebSocket ise şubeyle sürekli açık bir telsiz hattı; iki taraf da her an konuşabilir, ama tek yönlü seyrek haber için fazla.",
+      "visual": "İstemciden notification service'e uzanan esnek bir 'bekleyen ip' (askıdaki istek). Değişiklik olunca ip çekilip kopar (yanıt), istemci metadata sunucusuna koşar, ardından yeni ip atar. Timeout sayacı dolunca da ip yenilenir. Yan panelde WebSocket modu çift yönlü sürekli boru olarak gösterilir; mesaj trafiği seyrek olduğu için borunun çoğu zaman boş kaldığı vurgulanır."
+    },
+    {
+      "id": "offline-backup-queue",
+      "name": "Offline backup queue — Çevrimdışı istemci için değişiklik kuyruğu",
+      "explain": "Bir istemci çevrimdışıysa en son dosya değişikliklerini çekemez. Offline backup queue bu bilgiyi saklar; istemci yeniden çevrimiçi olduğunda değişiklikler senkronize edilir. Kuyruklar birden çok kez replike edilir; bir kuyruk çökerse kuyruğun tüketicilerinin yedek kuyruğa yeniden abone (re-subscribe) olması gerekebilir.",
+      "key_points": [
+        "Çevrimdışı istemcinin kaçırdığı değişiklikleri tutar",
+        "İstemci çevrimiçi olunca değişiklikler senkronize edilir",
+        "Replike edilir; arızada tüketiciler backup kuyruğa re-subscribe olur"
+      ],
+      "analogy": "Tatildeyken postacının mektuplarını komşuna bırakması; döndüğünde hepsini bir arada teslim alırsın.",
+      "visual": "Kapalı (gri) bir tablet; ona giden bildirimler havada asılı kalmak yerine yanındaki zarf kuyruğuna dizilir. Tablet açılınca zarflar sırayla içeri akar ve dosyalar güncellenir."
+    },
+    {
+      "id": "cold-storage",
+      "name": "Cold storage — Soğuk depolama",
+      "explain": "Cold storage, uzun süredir erişilmeyen, yani aktif olmayan verileri saklamak için tasarlanmış bir sistemdir. Aylar ya da yıllardır dokunulmamış veriler soğuk veri sayılır ve bu veriler, normal nesne depolamasından çok daha ucuz olan soğuk depolama servislerine (ör. S3 Glacier) taşınabilir. Üst seviye tasarımda bulut depolamadan cold storage'a doğru bir ok vardır.",
+      "key_points": [
+        "Aylar/yıllardır erişilmeyen veri = cold data",
+        "S3 Glacier gibi servisler S3'ten çok daha ucuz",
+        "Bulut depolama → cold storage taşıma"
+      ],
+      "analogy": "Kışlık kıyafetleri yazın bodruma (ucuz ama ulaşması zahmetli) indirmek; dolapta (sıcak depo) sadece sık giydiklerin kalır.",
+      "visual": "Dosya ikonlarının üzerinde 'son erişim' sayaçları. Zaman ilerledikçe uzun süre dokunulmayan dosyalar mavimsi buz kristali kaplanıp cold storage kutusuna kayar; altta aylık depolama maliyeti düşer."
+    },
+    {
+      "id": "save-storage-space",
+      "name": "Save storage space — Dedup, akıllı yedekleme, soğuk depolama",
+      "explain": "Sürüm geçmişini desteklemek ve güvenilirliği sağlamak için aynı dosyanın birçok sürümü birden fazla veri merkezinde saklanır; sık yedekleme alanı hızla doldurur. Üç teknik önerilir. De-duplicate data blocks: hesap düzeyinde gereksiz blokları elemek kolay bir tasarruftur; iki blok aynı hash değerine sahipse aynıdır. Intelligent backup strategy: iki optimizasyon vardır; birincisi saklanacak sürüm sayısına bir limit koymak, limit dolunca en eski sürüm yenisiyle değiştirilir; ikincisi yalnızca değerli sürümleri tutmak, çünkü çok sık düzenlenen bir belge kısa sürede 1000'den fazla kez kaydedilebilir; saklanan sürüm sayısı sınırlanır, yakın tarihli sürümlere daha çok ağırlık verilir ve en uygun sayıyı bulmak için deney yapmak faydalıdır. Seyrek kullanılan veriyi soğuk depoya taşımak (cold storage): aylar/yıllardır aktif olmayan veriler çok daha ucuz soğuk depolamaya taşınır.",
+      "key_points": [
+        "Dedupe: hesap düzeyinde, aynı hash = aynı blok → tek kopya",
+        "Sürüm limiti: limit dolunca en eski sürüm yenisiyle değişir",
+        "Değerli sürümleri tut: yakın tarihli sürümlere daha çok ağırlık",
+        "Sık düzenlenen belge kısa sürede 1000+ kez kaydedilebilir",
+        "Optimal sürüm sayısı için deney yap",
+        "Seyrek kullanılan veri → cold storage (S3 Glacier)"
+      ],
+      "analogy": "Fotoğraf arşivinde aynı fotoğrafın kopyalarını silmek (dedupe), her etkinlikten sadece en iyi birkaç kareyi tutmak (değerli sürümler) ve eski albümleri tavan arasına kaldırmak (cold storage).",
+      "visual": "Blok ızgarasında aynı hash'e sahip bloklar aynı renkte parlar ve 'birleştir' animasyonuyla tek bloğa iner. Yanda bir sürüm zaman çizelgesi: limit slider'ı (ör. 10) aşılınca en eski sürüm kartı soldan düşer; 'değerli sürümler' modunda yakın tarihli sürümler sık, eski tarihli sürümler seyrek tutulur. Toplam depolama göstergesi her teknikle düşer."
+    },
+    {
+      "id": "failure-handling",
+      "name": "Failure handling — Bileşen bazlı arıza yönetimi",
+      "explain": "Büyük ölçekli sistemde arızalar kaçınılmazdır. Load balancer arızası: ikincil load balancer aktif olur ve trafiği devralır; load balancer'lar birbirini heartbeat (periyodik sinyal) ile izler ve bir süre heartbeat göndermeyen arızalı sayılır. Block server arızası: diğer sunucular yarım kalan ya da bekleyen işleri devralır. Cloud storage arızası: S3 bucket'ları farklı bölgelerde birden çok kez replike edildiği için dosya bir bölgede yoksa başka bölgeden alınır. API server arızası: stateless olduğu için load balancer trafiği diğer API sunucularına yönlendirir. Metadata cache arızası: cache sunucuları birden çok kez replike; bir düğüm düşerse diğerlerinden okunur ve yerine yeni cache sunucusu getirilir. Metadata DB arızası: master düşerse bir slave master'a terfi eder ve yeni bir slave eklenir; slave düşerse okumalar başka slave'den yapılır ve yerine yeni sunucu kurulur. Notification service arızası: her çevrimiçi kullanıcı bir long poll bağlantısı tuttuğu için bir sunucu çok sayıda kullanıcıya bağlıdır (2012'deki bir sunumda makine başına 1 milyonun üzerinde açık bağlantı); sunucu düşerse tüm bağlantılar kopar ve istemciler başka sunucuya bağlanmalıdır, ama kaybedilen bağlantıların hepsini bir anda yeniden kurmak mümkün değildir, bu görece yavaş bir süreçtir. Offline backup queue arızası: kuyruklar replike; biri çökerse tüketiciler yedek kuyruğa yeniden abone olmak zorunda kalabilir.",
+      "key_points": [
+        "LB: secondary devralır; heartbeat ile izleme",
+        "Block server: diğerleri yarım/bekleyen işleri alır",
+        "Cloud storage: çok bölgeli replika, başka bölgeden oku",
+        "API server: stateless, LB başka sunucuya yönlendirir",
+        "Metadata cache: replikalar + yeni cache sunucusu",
+        "DB master down: slave terfi + yeni slave; slave down: başka slave + yeni sunucu",
+        "Notification server: makine başına 1M+ bağlantı; düşünce yeniden bağlanma yavaş",
+        "Offline queue: replika; tüketiciler backup kuyruğa re-subscribe"
+      ],
+      "analogy": "Bir havalimanında her kritik birimin yedeği vardır: kule arızalanırsa yedek kule devreye girer; ama bir terminal kapanırsa binlerce yolcunun diğer terminale aktarılması zaman alır (notification server).",
+      "visual": "Mimari diyagram üzerinde 'kaos maymunu' butonu rastgele bir bileşeni kırmızı yapar. LB çiftinde kalp atışı nabız animasyonu görünür; nabız kesilince yedek LB yeşile döner. Notification server düşünce bağlı yüzlerce istemci noktası kopup diğer sunuculara sınırlı hızda, dalga dalga yeniden bağlanır (yeniden bağlanma hız sınırı görsel olarak vurgulanır)."
+    },
+    {
+      "id": "direct-upload-alternative",
+      "name": "Alternative: direct upload to cloud storage — Block server'ı atlamak",
+      "explain": "Toparlamada tartışılacak bir alternatif: dosyaları block server'lar yerine doğrudan istemciden bulut depolamaya yüklemek. Avantajı, dosyanın bulut depolamaya yalnızca bir kez aktarılması sayesinde yüklemenin hızlanmasıdır; bizim tasarımda dosya önce block server'a, sonra bulut depolamaya gider. Ama iki dezavantajı vardır: bloklama, sıkıştırma ve şifreleme mantığının farklı platformlarda (iOS, Android, Web) ayrı ayrı yazılması gerekir; bu hataya açık ve çok mühendislik emeği ister, oysa tasarımımızda bu mantık tek merkezde, block server'larda toplanır. Ayrıca istemci kolayca hacklenebilir veya manipüle edilebilir; şifreleme mantığını istemci tarafına koymak ideal değildir.",
+      "key_points": [
+        "Artı: dosya buluta tek seferde gider → daha hızlı upload",
+        "Eksi: chunk/compress/encrypt mantığı iOS, Android, Web'de tekrar yazılmalı",
+        "Eksi: istemci hacklenebilir; şifrelemeyi istemciye koymak riskli",
+        "Bizim tasarım: mantık block server'larda merkezi"
+      ],
+      "analogy": "Her şubenin kendi kasasını kendisi kilitlemesi yerine tüm değerli eşyanın merkezde tek bir uzman ekiple paketlenip kilitlenmesi: biraz daha yol, ama standart ve güvenli.",
+      "visual": "İki yol yan yana: (A) İstemci → Block servers → Cloud storage (iki atlama), (B) İstemci → Cloud storage (tek atlama). B yolunda üç platform ikonu (iOS, Android, Web) üzerinde ayrı ayrı 'chunk/compress/encrypt' çarkları döner ve biri hatalı döner; bir 'hacker' simgesi istemcideki şifreleme koduna uzanır. Süre ve risk çubukları karşılaştırılır."
+    },
+    {
+      "id": "presence-service",
+      "name": "Presence service — Çevrimiçi/çevrimdışı mantığını ayırmak",
+      "explain": "Sistemin ilginç bir evrimi, çevrimiçi/çevrimdışı mantığını notification sunucularından çıkarıp ayrı bir servise taşımaktır; buna presence service denir. Böylece çevrimiçi/çevrimdışı işlevi diğer servisler tarafından da kolayca kullanılabilir hale gelir.",
+      "key_points": [
+        "Online/offline mantığı notification service'ten ayrılır",
+        "Diğer servisler presence bilgisini kolayca kullanır",
+        "Sorumlulukların ayrışması"
+      ],
+      "analogy": "Bir ofiste 'kim içeride, kim dışarıda' tabelasını sadece resepsiyonun masasında değil, herkesin görebileceği ortak bir panoda tutmak.",
+      "visual": "Notification service kutusunun içindeki yeşil/gri nokta modülü dışarı çıkarılıp ayrı bir 'Presence' kutusu olur; diğer servisler (ör. paylaşım, API) bu kutuya ok bağlar."
+    }
+  ],
+  "flows": [
+    {
+      "name": "Upload flow — Metadata kolu",
+      "steps": [
+        "1. Client 1, yeni dosyanın metadata'sını eklemek için API servers'a istek gönderir.",
+        "2. API servers metadata'yı Metadata DB'ye yazar ve dosya yükleme durumunu 'pending' yapar.",
+        "3. API servers, Notification service'e yeni bir dosyanın eklenmekte olduğunu bildirir.",
+        "4. Notification service ilgili istemcilere (Client 2) dosyanın yüklenmekte olduğunu haber verir."
+      ]
+    },
+    {
+      "name": "Upload flow — İçerik kolu (metadata koluyla paralel)",
+      "steps": [
+        "2.1 Client 1 dosya içeriğini Block servers'a yükler.",
+        "2.2 Block servers dosyayı bloklara böler, her bloğu sıkıştırır ve şifreler, Cloud storage'a yükler.",
+        "2.3 Yükleme bitince Cloud storage upload completion callback tetikler; istek API servers'a gider.",
+        "2.4 API servers Metadata DB'de dosya durumunu 'uploaded' yapar.",
+        "2.5 API servers Notification service'e durumun 'uploaded' olduğunu bildirir.",
+        "2.6 Notification service ilgili istemcilere (Client 2) dosyanın tamamen yüklendiğini haber verir."
+      ]
+    },
+    {
+      "name": "Download flow",
+      "steps": [
+        "1. Notification service, Client 2'ye başka bir yerde dosyanın değiştiğini bildirir (Client 2 çevrimdışıysa bilgi saklanır, bağlanınca çeker).",
+        "2. Client 2 güncellemeden haberdar olunca API servers'a metadata isteği gönderir.",
+        "3. API servers Metadata DB'den değişikliklerin metadata'sını çeker.",
+        "4. Metadata DB metadata'yı API servers'a döner.",
+        "5. Client 2 metadata'yı alır.",
+        "6. Client 2 blokları indirmek için Block servers'a istek gönderir.",
+        "7. Block servers blokları önce Cloud storage'dan indirir.",
+        "8. Cloud storage blokları Block servers'a döner.",
+        "9. Client 2 tüm yeni blokları indirir ve dosyayı yeniden kurar."
+      ]
+    },
+    {
+      "name": "Block server işlem hattı (yeni dosya)",
+      "steps": [
+        "1. Block server dosyayı küçük bloklara böler (maks 4MB).",
+        "2. Her blok dosya tipine uygun algoritmayla sıkıştırılır.",
+        "3. Güvenlik için her blok bulut depolamaya gitmeden önce şifrelenir.",
+        "4. Bloklar Cloud storage'a yüklenir; blok hash'leri ve sıraları Metadata DB'ye yazılır.",
+        "5. (Düzenlemede) Delta sync ile yalnızca değişen bloklar yüklenir."
+      ]
+    },
+    {
+      "name": "Long polling döngüsü",
+      "steps": [
+        "1. Client, Notification service'e bir long poll bağlantısı açar.",
+        "2. Bağlantı, değişiklik olana veya timeout'a kadar açık bekler.",
+        "3. Değişiklik algılanırsa yanıt gelir ve client long poll bağlantısını kapatır.",
+        "4. Client, metadata sunucusuna (API servers) bağlanıp en son değişiklikleri indirir.",
+        "5. Yanıt alındıktan veya timeout olduktan sonra client hemen yeni bir long poll isteği gönderir."
+      ]
+    },
+    {
+      "name": "Resumable upload",
+      "steps": [
+        "1. Client resumable URL almak için ilk isteği gönderir (uploadType=resumable).",
+        "2. Client veriyi yükler ve yükleme durumunu izler.",
+        "3. Yükleme kesilirse client kaldığı yerden devam eder."
+      ]
+    },
+    {
+      "name": "Sync conflict çözümü",
+      "steps": [
+        "1. User 1 ve User 2 aynı dosyayı aynı anda günceller.",
+        "2. Sistem User 1'in güncellemesini önce işler; User 1 'synced' olur.",
+        "3. User 2'nin güncellemesi sonra işlendiği için User 2 sync conflict alır.",
+        "4. Sistem User 2'ye yerel kopyasını ve sunucudaki en son sürümü birlikte gösterir.",
+        "5. User 2 iki dosyayı birleştirir (merge) ya da birini diğerinin üzerine yazar (override)."
+      ]
+    },
+    {
+      "name": "Tek sunucudan ölçeklenmiş tasarıma evrim",
+      "steps": [
+        "1. Tek sunucu: Apache web server + MySQL + 1TB disk (drive/ altında namespace'ler).",
+        "2. Disk dolmak üzere (10MB kaldı) → depolama user_id'ye göre shard'lanır.",
+        "3. Veri kaybı endişesi → dosyalar Amazon S3'e taşınır, same/cross-region replication.",
+        "4. Load balancer eklenir; web sunucuları yüke göre eklenip çıkarılır.",
+        "5. Metadata DB ayrı sunucuya taşınır; replication + sharding kurulur.",
+        "6. Dosyalar iki coğrafi bölgede replike edilir → web, DB ve depolama ayrışmış olur."
+      ]
+    }
+  ],
+  "numbers": [
+    {
+      "label": "Günlük aktif kullanıcı",
+      "value": "10M DAU",
+      "note": "QPS hesabının tabanı."
+    },
+    {
+      "label": "Kayıtlı kullanıcı",
+      "value": "50 milyon",
+      "note": "Toplam alan hesabının tabanı."
+    },
+    {
+      "label": "Kullanıcı başı ücretsiz alan",
+      "value": "10 GB",
+      "note": "Ayrılan toplam kapasiteyi belirler."
+    },
+    {
+      "label": "Maksimum dosya boyutu",
+      "value": "10 GB",
+      "note": "Büyük dosyalar için resumable upload ve bloklama gerekliliği."
+    },
+    {
+      "label": "Kullanıcı başı günlük yükleme",
+      "value": "2 dosya",
+      "note": "Upload QPS'i belirler."
+    },
+    {
+      "label": "Ortalama dosya boyutu",
+      "value": "500 KB",
+      "note": "Tipik dosyaların küçük olduğunu gösterir."
+    },
+    {
+      "label": "Okuma/yazma oranı",
+      "value": "1:1",
+      "note": "Okuma ve yazma trafiği dengeli."
+    },
+    {
+      "label": "Toplam ayrılan alan",
+      "value": "50M x 10GB = 500 PB",
+      "note": "Tek sunucunun imkânsız olduğunu, bulut depolamanın şart olduğunu gösterir."
+    },
+    {
+      "label": "Upload API QPS",
+      "value": "10M x 2 / 24 / 3600 ≈ 240",
+      "note": "Tam hesap ~231; bölüm yuvarlayarak ~240 kullanır."
+    },
+    {
+      "label": "Peak QPS",
+      "value": "QPS x 2 = 480",
+      "note": "Zirve yükü için kapasite planlaması."
+    },
+    {
+      "label": "Tek sunucu depolama",
+      "value": "1 TB",
+      "note": "Başlangıç kurulumu; hızla dolar."
+    },
+    {
+      "label": "Kriz alarmı",
+      "value": "Sadece 10 MB boş alan kaldı",
+      "note": "Sharding ve S3'e geçişi tetikleyen olay."
+    },
+    {
+      "label": "Maksimum blok boyutu",
+      "value": "4 MB",
+      "note": "Bilinen bir bulut depolama servisinin referans değeri; dosyalar bu boyutta bloklara bölünür."
+    },
+    {
+      "label": "Delta sync örneği",
+      "value": "10 bloktan 2'si (blok 2 ve blok 5) gönderilir",
+      "note": "Sadece değişen blokları aktarmanın bant tasarrufu."
+    },
+    {
+      "label": "Sık düzenlenen belgede kayıt sayısı",
+      "value": "Kısa sürede 1000+ sürüm",
+      "note": "Sürüm sınırlama ve değerli sürümleri tutma ihtiyacı."
+    },
+    {
+      "label": "list_revisions örnek limit",
+      "value": "limit: 20",
+      "note": "Dönülecek en fazla revizyon sayısı parametresi."
+    },
+    {
+      "label": "Notification server başına bağlantı",
+      "value": "Makine başına 1 milyonun üzerinde açık bağlantı (2012 sunumu)",
+      "note": "Bir notification sunucusu düşünce çok sayıda istemcinin yeniden bağlanması yavaş olur."
+    },
+    {
+      "label": "S3 dosya replikasyonu",
+      "value": "2 ayrı coğrafi bölge",
+      "note": "Dayanıklılık ve erişilebilirlik."
+    }
+  ],
+  "tradeoffs": [
+    {
+      "topic": "Notification service: long polling mi WebSocket mi?",
+      "options": [
+        {
+          "name": "Long polling",
+          "pros": [
+            "Tek yönlü sunucu→istemci bildirim için yeterli",
+            "Seyrek, patlamasız bildirimlere uygun",
+            "Bilinen bir bulut depolama servisi tarafından kullanılıyor"
+          ],
+          "cons": [
+            "Her yanıt/timeout sonrası yeniden bağlanma gerekir",
+            "Sunucu düşünce çok sayıda bağlantı kopar ve yeniden kurulması yavaş"
+          ]
+        },
+        {
+          "name": "WebSocket",
+          "pros": [
+            "Kalıcı, çift yönlü bağlantı",
+            "Gerçek zamanlı yoğun iletişim (chat) için ideal"
+          ],
+          "cons": [
+            "Bu senaryoda çift yönlülük gereksiz",
+            "Bildirimler seyrek olduğundan avantajı kullanılmaz"
+          ]
+        }
+      ],
+      "verdict": "Bulut depolamada iletişim tek yönlü ve bildirimler seyrek olduğu için long polling; chat gibi çift yönlü gerçek zamanlı sistemlerde WebSocket."
+    },
+    {
+      "topic": "Metadata için ilişkisel veritabanı mı NoSQL mi?",
+      "options": [
+        {
+          "name": "Relational DB",
+          "pros": [
+            "ACID yerleşik → strong consistency kolay"
+          ],
+          "cons": [
+            "Ölçek için sharding/replication planlaması gerekir"
+          ]
+        },
+        {
+          "name": "NoSQL",
+          "pros": [
+            "Esnek ölçeklenme (genel bilgi)"
+          ],
+          "cons": [
+            "Varsayılan olarak ACID yok",
+            "ACID'i senkronizasyon mantığına programatik olarak eklemek gerekir"
+          ]
+        }
+      ],
+      "verdict": "Strong consistency şart olduğu için ACID'i yerleşik sunan ilişkisel veritabanı seçilir."
+    },
+    {
+      "topic": "Dosyayı block server üzerinden mi, doğrudan bulut depolamaya mı yüklemeli?",
+      "options": [
+        {
+          "name": "Block server üzerinden (seçilen tasarım)",
+          "pros": [
+            "Chunk/compress/encrypt mantığı tek merkezde",
+            "Şifreleme manipüle edilebilir istemcide değil",
+            "Delta sync ve sıkıştırma merkezi"
+          ],
+          "cons": [
+            "Dosya iki kez aktarılır (istemci→block server→bulut)",
+            "Daha yavaş upload"
+          ]
+        },
+        {
+          "name": "Doğrudan bulut depolamaya",
+          "pros": [
+            "Dosya tek kez aktarılır → daha hızlı"
+          ],
+          "cons": [
+            "Mantık iOS/Android/Web'de ayrı ayrı yazılmalı, hataya açık ve emek ister",
+            "İstemci hacklenebilir; istemci tarafı şifreleme ideal değil"
+          ]
+        }
+      ],
+      "verdict": "Güvenlik ve bakım kolaylığı için block server'lar; mülakatta bu alternatifi ve takasını tartışmak artı puandır."
+    },
+    {
+      "topic": "Tam dosya senkronu mu, delta sync + compression mı?",
+      "options": [
+        {
+          "name": "Her değişiklikte tüm dosyayı gönder",
+          "pros": [
+            "Basit"
+          ],
+          "cons": [
+            "Büyük ve sık güncellenen dosyalarda çok bant harcar",
+            "Yavaş sync, mobil kotayı tüketir"
+          ]
+        },
+        {
+          "name": "Delta sync + compression",
+          "pros": [
+            "Sadece değişen bloklar gider",
+            "Sıkıştırma veri boyutunu ciddi azaltır",
+            "Hızlı sync"
+          ],
+          "cons": [
+            "Bloklama, hash ve sıralama yönetimi gerekir",
+            "Dosya tipine göre farklı sıkıştırma algoritmaları gerekir"
+          ]
+        }
+      ],
+      "verdict": "Bant ve sync hızı gereksinimleri nedeniyle delta sync + compression."
+    },
+    {
+      "topic": "Simple upload mı resumable upload mı?",
+      "options": [
+        {
+          "name": "Simple upload",
+          "pros": [
+            "Tek istek, basit"
+          ],
+          "cons": [
+            "Kesintide baştan başlamak gerekir"
+          ]
+        },
+        {
+          "name": "Resumable upload",
+          "pros": [
+            "Kesintide kaldığı yerden devam",
+            "Büyük dosyalarda bant ve zaman tasarrufu"
+          ],
+          "cons": [
+            "Ek adımlar: resumable URL alma, durum izleme"
+          ]
+        }
+      ],
+      "verdict": "Küçük dosyada simple, büyük dosya ve kesinti riski yüksekse resumable."
+    },
+    {
+      "topic": "Depolama tasarrufu stratejileri",
+      "options": [
+        {
+          "name": "Block dedup (hesap düzeyinde)",
+          "pros": [
+            "Kolay; aynı hash'li bloklar tek kopya"
+          ],
+          "cons": [
+            "Hash hesaplama ve takip gerektirir"
+          ]
+        },
+        {
+          "name": "Sürüm limiti / değerli sürümleri tutma",
+          "pros": [
+            "Sık düzenlenen dosyalarda büyük tasarruf"
+          ],
+          "cons": [
+            "Bazı ara sürümler kaybolur; optimal sayı için deney gerekir"
+          ]
+        },
+        {
+          "name": "Cold storage",
+          "pros": [
+            "Çok daha ucuz depolama"
+          ],
+          "cons": [
+            "Nadir erişilen veri için uygun; aktif veriye uygun değil"
+          ]
+        }
+      ],
+      "verdict": "Üçü birlikte kullanılır; sürüm sayısı için deney yap, yakın tarihli sürümlere ağırlık ver."
+    }
+  ],
+  "simulation": {
+    "title": "Dosyapp Senkron Kulesi: Kayıpsız, Kotasız, Çakışmasız",
+    "goal": "8 dakikalık oyun gününü şu koşullarla bitir: (1) Kaybedilen dosya/blok = 0. (2) Toplam mobil bant kullanımı, 'naif mod' (her düzenlemede tam dosya, sıkıştırmasız) referansının %35'inin altında. (3) Çevrimiçi cihazlarda ortalama senkron gecikmesi 5 oyun-saniyesinin altında. (4) Tüm çakışmalar 'ilk işlenen kazanır' kuralına uygun çözülmüş, hiçbir cihazda aynı anda farklı içerik görünmüş olmamalı (tutarsızlık sayacı = 0). (5) Depolama kullanımı kota çubuğunun %70'inin altında. 5 koşul = 3 yıldız, 4 = 2 yıldız, 3 = 1 yıldız.",
+    "mechanic": "Ekran (2D canvas): solda üç kullanıcı ve cihazları (Ayşe: laptop + telefon, Burak: tablet, Ceren: laptop); ortada mimari (Block servers, Load balancer, API servers, Metadata DB + Metadata cache, Notification service, Offline backup queue, Cloud storage iki bölge, Cold storage). Her dosya bir blok ızgarasıdır (blok başına 4MB). Oyun olay üretir: 'Ayşe laptopta rapor.docx'in 2 bloğunu değiştirdi', 'Burak'ın tableti çevrimdışı oldu', 'Ayşe ve Ceren aynı dosyayı aynı anda düzenledi', '1.5GB video yükleme ortasında ağ koptu', 'Load balancer heartbeat kesildi', 'Metadata DB master düştü', 'Notification server düştü'. Oyuncu kontrolleri: (a) Sync ayarları anahtarları: Delta sync, Compression, Block dedup, Resumable upload; (b) Notification modu seçici: Long polling / WebSocket / Periyodik polling (her 30 sn); (c) Cache stratejisi: 'Invalidate on write' anahtarı; (d) Sürüm politikası: sürüm limiti slider'ı (5–100) ve 'Değerli sürümleri tut' anahtarı; 'Cold storage'a taşı' eşiği (X gün erişilmeyen); (e) Çakışma diyaloğu: çakışan kullanıcıya iki kopya gösterilir, oyuncu Merge veya Override seçer; (f) Arıza kartları: oyuncu doğru kurtarma aksiyonunu seçer (secondary LB devralsın, slave'i master yap + yeni slave, başka bölgeden oku, istemcileri başka notification sunucusuna yeniden bağla, backup kuyruğa re-subscribe vb.). Her tick (0.5 sn): olaylar işlenir, upload/download akışlarındaki paketler mimaride numaralı oklarla hareket eder, metadata satırında status 'pending'→'uploaded' döner, bant ve depolama sayaçları güncellenir. Başarısızlık görünümü: tutarsızlık (iki cihazda farklı içerik) kırmızı 'Split view' uyarısıyla yanar; veri kaybı ekranı titretir ve oyunu anında 0 yıldızla bitirir; bant çubuğu mobil kota sınırını aşınca cihaz ikonu kırmızıya döner.",
+    "params": "BLOCK_SIZE=4MB; MAX_FILE=10GB; dosya dağılımı: %70 metin/ofis (ortalama 500KB, compress_ratio=0.3 — oyun varsayımı), %20 görsel (2–8MB, compress_ratio=0.9 — oyun varsayımı), %10 video (50MB–2GB, compress_ratio=0.97 — oyun varsayımı); edit olayında değişen blok oranı=%10–20; çevrimdışı olma olasılığı=0.1/dk/cihaz; eşzamanlı düzenleme olayı=dakikada 1; ağ kopma olasılığı (büyük upload sırasında)=0.3; long_poll_timeout=30sn; periyodik polling aralığı=30sn (her poll boş bile olsa 1KB bant harcar); WebSocket: sürekli bağlantı başına sabit bakım maliyeti (oyun varsayımı); notification server kapasitesi=1.000.000 bağlantı (bölümdeki değer), yeniden bağlanma hızı=sunucu başına saniyede 50.000 bağlantı (oyun varsayımı); depolama kotası=kullanıcı başı 10GB; sürüm limiti varsayılan=20.",
+    "logic": "Bloklama: blocks = ceil(size/4MB); her blok için hash = H(içerik). Upload (yeni dosya): METADATA KOLU ve İÇERİK KOLU paralel. Metadata kolu: API → DB.insert(file, status='pending') → notify('uploading') → diğer cihazlar 'yükleniyor' rozeti. İçerik kolu: client → block servers; block servers her blok için: c = compress(b) (Compression açıksa boyut*ratio), e = encrypt(c), eğer Dedup açık ve hash hesabın blok kümesinde varsa yükleme ATLANIR (sadece referans eklenir), yoksa cloud_storage.put(e). Tüm bloklar bitince cloud storage → callback → API → DB.update(status='uploaded') → notify('uploaded'). Edit: Delta sync açıksa gönderilen = {blok i | hash_new[i] != hash_old[i]}; kapalıysa tüm bloklar. Her edit yeni file_version satırı oluşturur (eski satırlar read-only, üzerine yazma denemesi oyunda engellenir); block tablosu (file_version_id, block_order). Resumable: kesintide resumable açıksa yalnızca tamamlanmamış bloklar yeniden gönderilir; kapalıysa tüm dosya baştan (bant cezası). Çakışma: her dosyada server_version; client edit'i base_version ile gelir. Sunucu istekleri geliş sırasına göre işler: if base_version == server_version → kabul, server_version++; else → CONFLICT: o istemciye iki kopya ('<ad>_<kullanıcı>_conflicted_copy_<tarih>' ve sunucudaki son sürüm) gösterilir; Merge → yeni sürüm (server_version+1) ikisinin birleşimi; Override → seçilen içerik yeni sürüm olur. Strong consistency: Invalidate on write kapalıysa DB yazımından sonra cache girdisi eski kalır ve okuma yapan cihaz eski sürümü gösterir → tutarsızlık sayacı++. Açıksa yazımda cache.delete(key), sonraki okuma DB'den taze gelir. Download: çevrimiçi cihaz için long polling modunda değişiklik olunca bekleyen istek yanıtlanır → client bağlantıyı kapatır → API'den metadata çeker → block servers'tan sadece eksik/yeni blokları indirir → dosyayı block_order'a göre kurar → hemen yeni long poll açar; timeout'ta da yeni long poll açar. Çevrimdışı cihaz için olay offline_backup_queue[device]'a eklenir; cihaz çevrimiçi olunca kuyruk boşaltılır ve aynı download akışı çalışır. Sürüm politikası: versions(file) > limit ise en eski sürüm silinir (yeni sürüm onun yerini alır); 'değerli sürümler' açıksa yakın sürümler tutulur, eski sürümler seyrekleştirilir (ör. son 10 sürümün hepsi, öncesinde her 10 sürümde bir). Cold storage: last_access > eşik olan dosyalar cold'a taşınır (depolama maliyeti x0.2 — oyun varsayımı; erişimde +gecikme). Arıza kuralları: LB heartbeat 3 tick gelmezse arızalı → oyuncu 'secondary devralsın' seçmezse istekler düşer. API server düşerse LB trafiği diğerlerine yönlendirir (stateless). Block server düşerse yarım işler diğerlerine aktarılır. Cloud storage bölgesi düşerse okuma diğer bölgeden. Cache node düşerse diğer replika + yeni node. DB master düşerse slave terfi + yeni slave; slave düşerse diğer slave + yeni sunucu. Notification server düşerse bağlı tüm istemciler kopar ve diğer sunuculara saniyede sınırlı sayıda yeniden bağlanır (yavaş toparlanma; bu sürede bildirim gecikir). Offline queue düşerse tüketiciler backup kuyruğa re-subscribe olmalı. Veri kaybı koşulu: bir blok sadece tek bölgede iken o bölge düşer ve replikasyon kapalıysa.",
+    "teaches": [
+      "block-servers",
+      "delta-sync-compression",
+      "resumable-upload",
+      "upload-flow",
+      "download-flow",
+      "sync-conflict",
+      "strong-consistency",
+      "metadata-schema",
+      "notification-service",
+      "offline-backup-queue",
+      "save-storage-space",
+      "cold-storage",
+      "failure-handling",
+      "drive-nfr"
+    ],
+    "three_d": "Three.js sahnesi: ortada yarı saydam cam bir 'kasa kulesi' (cloud storage); her dosya katman katman dizilmiş küçük küplerden (4MB bloklar) oluşan bir kule. Düzenlenen bloklar parlayıp kuleden kopar ve yalnızca onlar cihazlara ışık huzmesi halinde uçar (delta sync). Aynı hash'li küpler birbirine çekilip tek küpe kaynaşır (dedup). Kulenin altındaki buzlu bodrum katı cold storage'dır; uzun süre dokunulmamış küpler buz kaplayıp aşağı süzülür. Kulenin etrafında dönen cihaz uyduları long poll bağlantılarını ince, gerilmiş ışık ipleriyle gösterir; değişiklik olunca ip kopar ve yeniden atılır. İki bölge replikasını göstermek için kulenin uzakta bir ikizi bulunur; bir bölge karardığında ışık huzmeleri ikizden gelir."
+  },
+  "mini_interactions": [
+    {
+      "concept": "upload-flow",
+      "type": "drag-order",
+      "spec": "İki şeritli sıralama (paralel kollar). Metadata şeridi doğru sıra: (1) Client 1 yeni dosya metadata'sı için istek atar. (2) Metadata DB'ye yazılır, durum 'pending'. (3) Notification service'e yeni dosya eklendiği bildirilir. (4) Notification service Client 2'ye 'yükleniyor' haberi verir. İçerik şeridi doğru sıra: (2.1) Client 1 içeriği block servers'a yükler. (2.2) Block servers böl → sıkıştır → şifrele → cloud storage'a yükle. (2.3) Cloud storage upload completion callback → API servers. (2.4) Metadata DB'de durum 'uploaded'. (2.5) Notification service'e bildirim. (2.6) Client 2'ye 'tamamen yüklendi' haberi. Kontrol sorusu: 'Durum hangi iki değeri alır?' Doğru: pending → uploaded."
+    },
+    {
+      "concept": "delta-sync-compression",
+      "type": "toggle",
+      "spec": "10 blokluk dosya (Block 1..10, her biri 4MB, toplam 40MB). Öğrenci blok 2 ve blok 5'i düzenlemiş olarak başlar. Anahtarlar: Delta sync, Compression (metin dosyası için oran 0.3 — görsel örnek değeri). Gösterilen gönderilen veri: ikisi kapalı → 40MB; sadece delta → 8MB (2 blok); sadece compression → 12MB; ikisi açık → 2.4MB. Doğru gözlem: 'Delta sync yalnızca değişen blokları (2 ve 5) gönderir' — bölümdeki örnekle aynı. Ek soru: 'Metin dosyaları için örnek sıkıştırma algoritmaları?' Doğru: gzip ve bzip2."
+    },
+    {
+      "concept": "notification-service",
+      "type": "sort-into-buckets",
+      "spec": "İki kova: 'Long polling' ve 'WebSocket'. Kartlar ve doğru kovaları: Bu bölümde bulut depolama bildirimleri için seçilen → Long polling; Kalıcı, çift yönlü bağlantı → WebSocket; Chat gibi gerçek zamanlı çift yönlü iletişime uygun → WebSocket; Değişiklik olunca istemci bağlantıyı kapatıp metadata sunucusundan son değişiklikleri çeker → Long polling; Yanıt ya da timeout sonrası hemen yeni istek açılır → Long polling; Bilinen bir bulut depolama şirketinin kullandığı yöntem → Long polling. Sonda açıklama: iletişim tek yönlü ve bildirimler seyrek olduğu için long polling seçildi."
+    },
+    {
+      "concept": "sync-conflict",
+      "type": "step-animation",
+      "spec": "Zaman çizelgesi: t=0 iki kullanıcı aynı dosyayı (sürüm 7) açar. t=5 User 1 kaydeder (base=7), t=6 User 2 kaydeder (base=7). Öğrenciye sorulur: 'Sunucu User 1'i önce işledi. Ne olur?' Doğru adımlar: User 1 → kabul, sunucu sürümü 8; User 2 → conflict (base 7 ≠ 8); User 2'nin ekranında iki dosya: orijinal ad ve '..._user 2_conflicted_copy_<tarih>' kopyası; seçenekler Merge veya Override. Yanlış seçenekler: 'Son yazan kazanır ve User 1'in değişikliği silinir', 'İki değişiklik otomatik birleşir'."
+    },
+    {
+      "concept": "drive-estimation",
+      "type": "calculator",
+      "spec": "Girdiler: kayıtlı kullanıcı (50.000.000), kullanıcı başı alan (10GB), DAU (10.000.000), günlük upload/kullanıcı (2). Çıktılar: toplam alan = 50M x 10GB = 500PB; upload QPS = 10M x 2 / 86400 ≈ 231 (bölümde ~240 olarak yuvarlanır); peak QPS = 2 x QPS ≈ 480 (bölüm değeri). Öğrenci önce tahminini 4 seçenekten seçer: 24 / 240 / 2.400 / 24.000 QPS; doğru: ~240."
+    },
+    {
+      "concept": "failure-handling",
+      "type": "sort-into-buckets",
+      "spec": "Arıza → çözüm eşleştirme. Load balancer arızası → secondary LB aktif olur (heartbeat ile tespit); Block server arızası → diğer block server'lar yarım/bekleyen işleri alır; Cloud storage (bir bölge) arızası → dosyalar başka bölgedeki replikadan alınır; API server arızası → stateless, LB trafiği diğer API sunucularına yönlendirir; Metadata cache arızası → diğer replika node'lardan oku, yeni cache sunucusu getir; Metadata DB master arızası → bir slave master'a terfi + yeni slave; Metadata DB slave arızası → okumalar başka slave'e, yerine yeni sunucu; Notification server arızası → istemciler başka sunucuya yeniden bağlanır (yavaş süreç, makine başına 1M+ bağlantı); Offline backup queue arızası → tüketiciler backup kuyruğa re-subscribe olur."
+    }
+  ],
+  "quiz": [
+    {
+      "q": "50 milyon kayıtlı kullanıcının her birine 10GB ücretsiz alan veriliyor. Toplam ayrılan alan ne kadardır?",
+      "options": [
+        "5 PB",
+        "50 PB",
+        "5 EB",
+        "500 PB"
+      ],
+      "answer": 3,
+      "explain": "50.000.000 x 10GB = 500.000.000 GB = 500 PB. 50 PB, bir basamak kaydırma hatasının tipik sonucudur; ayrıca hesap DAU'ya (10M) göre değil, alan ayrılan tüm kayıtlı kullanıcılara (50M) göre yapılır."
+    },
+    {
+      "q": "10M DAU ve kullanıcı başı günde 2 yükleme varken upload API'nin ortalama QPS'i ve zirve QPS'i bölüme göre yaklaşık nedir?",
+      "options": [
+        "~240 ve ~480",
+        "~24 ve ~48",
+        "~2.400 ve ~4.800",
+        "~240 ve ~2.400"
+      ],
+      "answer": 0,
+      "explain": "10M x 2 / 86.400 sn ≈ 231, bölüm ~240 olarak yuvarlar; zirve bunun iki katı, 480. Son seçenek zirveyi 10 kat almıştır; bölüm zirveyi QPS x 2 olarak tanımlar."
+    },
+    {
+      "q": "Kullanıcı 40MB'lık (10 blok) bir dosyada yalnızca blok 2 ve blok 5'i değiştirdi. Block server'lar delta sync ile ne gönderir?",
+      "options": [
+        "Dosyanın tamamını (10 blok)",
+        "Yalnızca blok 2 ve blok 5'i",
+        "Blok 2'den blok 5'e kadar tüm blokları (4 blok)",
+        "Hiçbir şey; değişiklik sadece metadata'ya yazılır"
+      ],
+      "answer": 1,
+      "explain": "Delta sync sadece değişen blokları senkronize eder; örnekte yalnızca blok 2 ve 5 buluta gider. 'Blok 2–5 arası' seçeneği değişiklik aralığını göndermek gibi görünür ama bölümdeki yaklaşım blok bazlıdır, aradaki değişmemiş bloklar gönderilmez."
+    },
+    {
+      "q": "Yeni bir dosya eklenirken block server'ın bloklar üzerinde yaptığı işlemlerin doğru sırası hangisidir?",
+      "options": [
+        "Şifrele → böl → sıkıştır → yükle",
+        "Sıkıştır → şifrele → böl → yükle",
+        "Böl → sıkıştır → şifrele → yükle",
+        "Böl → yükle → sıkıştır → şifrele"
+      ],
+      "answer": 2,
+      "explain": "Dosya önce bloklara bölünür, her blok sıkıştırılır, sonra güvenlik için şifrelenir ve bulut depolamaya yüklenir. Son seçenek şifrelemeyi yüklemeden sonraya bırakır; bölüm blokların buluta gitmeden önce şifrelendiğini vurgular."
+    },
+    {
+      "q": "Ayşe ve Burak aynı dosyayı aynı anda düzenledi; sistem Ayşe'nin güncellemesini önce işledi. Bölümdeki strateji ne yapar?",
+      "options": [
+        "Burak'ın sürümü daha yeni olduğu için Ayşe'ninkini ezer",
+        "İki değişikliği otomatik olarak satır satır birleştirir",
+        "Her iki güncellemeyi de reddedip kilit koyar",
+        "Ayşe'nin güncellemesi geçer; Burak sync conflict alır ve kendi yerel kopyası ile sunucudaki son sürümü görüp merge ya da override seçer"
+      ],
+      "answer": 3,
+      "explain": "Kural: ilk işlenen sürüm kazanır, sonra işlenen çakışma alır; çakışan kullanıcıya iki kopya gösterilir ve birleştirme ya da üzerine yazma seçeneği sunulur. Otomatik birleştirme (ikinci seçenek) eşzamanlı ortak düzenleme problemidir ve kapsam dışıdır."
+    },
+    {
+      "q": "Metadata katmanında strong consistency için bölümün koyduğu şartlardan biri hangisidir?",
+      "options": [
+        "Veritabanına yazıldığında ilgili cache girdisini invalidate etmek",
+        "Cache'i tamamen kaldırmak",
+        "Cache'te TTL'yi 24 saate çıkarmak",
+        "NoSQL veritabanına geçmek"
+      ],
+      "answer": 0,
+      "explain": "Memory cache'ler varsayılan olarak eventual consistency'dir; güçlü tutarlılık için cache replikalarının master ile tutarlı olması ve DB yazımında cache'in invalidate edilmesi gerekir. NoSQL ACID'i varsayılan desteklemediği için bölüm ilişkisel veritabanını seçer; dördüncü seçenek tam tersidir."
+    },
+    {
+      "q": "Bölüm metadata için neden ilişkisel veritabanını seçiyor?",
+      "options": [
+        "Dosyaların kendisini saklamak için daha uygun olduğu için",
+        "ACID özelliklerini doğal olarak desteklediği ve strong consistency'yi kolaylaştırdığı için",
+        "Long polling'i desteklediği için",
+        "NoSQL'den her zaman daha hızlı olduğu için"
+      ],
+      "answer": 1,
+      "explain": "İlişkisel veritabanları ACID'i yerleşik sağlar; NoSQL'de bu özelliklerin senkronizasyon mantığına elle eklenmesi gerekir. Dosyaların kendisi metadata DB'de değil bulut depolamada (S3) tutulur; ilk seçenek bu ayrımı karıştırır."
+    },
+    {
+      "q": "Notification service için bölüm neden WebSocket yerine long polling'i tercih ediyor?",
+      "options": [
+        "Long polling çift yönlü iletişim sağladığı için",
+        "WebSocket HTTPS üzerinde çalışamadığı için",
+        "Bildirimler tek yönlü (sunucudan istemciye), seyrek ve patlamasız olduğu için; WebSocket ise chat gibi gerçek zamanlı çift yönlü işlere uygun",
+        "Long polling'de bağlantı hiç kopmadığı için"
+      ],
+      "answer": 2,
+      "explain": "Sunucu istemciye dosya değişikliğini haber verir, tersi gerekmez ve bildirimler seyrektir; bu yüzden long polling yeterli. Long polling çift yönlü değildir (ilk seçenek); ayrıca long polling bağlantısı değişiklikte veya timeout'ta kapanıp yeniden açılır (dördüncü seçenek yanlış)."
+    },
+    {
+      "q": "Burak'ın tableti çevrimdışıyken Ayşe bir dosyayı düzenledi. Burak'ın tableti bu değişikliği nasıl alır?",
+      "options": [
+        "Değişiklik bilgisi offline backup queue'da saklanır; tablet çevrimiçi olunca son değişiklikleri çeker",
+        "Değişiklik kaybolur; Burak dosyayı elle yeniden indirmelidir",
+        "Ayşe'nin cihazı tablete doğrudan peer-to-peer gönderir",
+        "Notification service tablet açılana kadar her saniye yeniden dener ve diğer kullanıcıları bekletir"
+      ],
+      "answer": 0,
+      "explain": "Çevrimdışı istemcinin kaçırdığı değişiklikler offline backup queue'da tutulur ve istemci tekrar çevrimiçi olduğunda senkronize edilir. Peer-to-peer aktarım bölümde yer almaz; akış daima metadata + block server'lar üzerinden olur."
+    },
+    {
+      "q": "Kullanıcılar depolama kotasının hızla dolduğunu söylüyor; çok sık düzenlenen belgeler kısa sürede 1000'den fazla sürüm üretiyor. Aşağıdakilerden hangisi bölümün önerdiği bir tasarruf tekniği DEĞİLDİR?",
+      "options": [
+        "Hesap düzeyinde aynı hash'e sahip blokları tekilleştirmek",
+        "Saklanan sürüm sayısını sınırlamak ve yakın tarihli sürümlere ağırlık vermek",
+        "Aylardır erişilmeyen verileri cold storage'a taşımak",
+        "Eski sürümleri metadata DB'deki file_version satırlarının üzerine yazarak güncellemek"
+      ],
+      "answer": 3,
+      "explain": "Bölüm üç teknik önerir: dedup, akıllı yedekleme (sürüm limiti, değerli sürümler) ve cold storage. file_version satırları revizyon geçmişinin bütünlüğü için salt okunurdur; üzerine yazmak şemanın kuralını ihlal eder."
+    },
+    {
+      "q": "Bir notification sunucusu çöktü. Bölüm bu arızanın neden özellikle can sıkıcı olduğunu söylüyor?",
+      "options": [
+        "Sunucu stateless olduğu için hiçbir etkisi olmaz",
+        "Sunucu başına çok sayıda (1M+) long poll bağlantısı vardır; hepsi kopar ve tüm istemcilerin başka sunucuya yeniden bağlanması bir anda yapılamaz, görece yavaştır",
+        "Dosyalar sadece notification sunucusunda tutulduğu için veri kaybı olur",
+        "Load balancer'lar heartbeat gönderemez hale gelir"
+      ],
+      "answer": 1,
+      "explain": "Her çevrimiçi kullanıcı bir long poll bağlantısı tutar; bir sunucu düşünce çok sayıda bağlantı aynı anda kopar ve yeniden bağlanma yavaş bir süreçtir. Dosyalar notification sunucusunda değil bulut depolamada tutulur; üçüncü seçenek yanlıştır."
+    },
+    {
+      "q": "Mülakatın sonunda mülakatçı soruyor: 'Neden dosyaları istemciden doğrudan bulut depolamaya yüklemiyoruz, daha hızlı olmaz mı?' En iyi yanıt hangisi?",
+      "options": [
+        "Doğrudan yükleme mümkün değildir, bulut depolama istemci isteklerini kabul etmez",
+        "Evet, her açıdan daha iyi; block server'lar gereksiz",
+        "Daha hızlı olur ama bloklama/sıkıştırma/şifreleme mantığının iOS, Android ve Web'de ayrı ayrı yazılması gerekir ve istemci manipüle edilebileceği için şifrelemeyi istemciye koymak ideal değildir; block server'lar bu mantığı merkezileştirir",
+        "Doğrudan yükleme daha yavaştır çünkü dosya iki kez aktarılır"
+      ],
+      "answer": 2,
+      "explain": "Doğrudan yüklemenin artısı dosyanın tek seferde aktarılmasıdır; eksileri platform başına tekrar eden, hataya açık mantık ve istemci tarafı şifrelemenin güvenlik riskidir. Dördüncü seçenek durumu ters çevirir: iki kez aktarım bizim block server'lı tasarımımızda olur."
+    }
+  ],
+  "interview_tips": [
+    "Kapsamı netleştir: en önemli özellikler (upload/download, sync, notification), platformlar (mobil + web), dosya türleri, şifreleme, dosya limiti (10GB), DAU (10M); ortak belge düzenlemenin kapsam dışı olduğunu açıkça söyle.",
+    "İşlevsel olmayan gereksinimleri ayrı listele: reliability (veri kaybı yok), fast sync, bandwidth, scalability, high availability.",
+    "Tahminleri göster: 500 PB toplam alan, ~240 upload QPS, 480 peak QPS.",
+    "Tek sunucudan başlayıp adım adım ölçeklemek (sharding → S3 + replication → LB, web sunucuları, ayrı metadata DB) hem kitaptaki temel konuları tekrar eder hem de düşünce sürecini gösterir.",
+    "Üç API'yi (upload: simple/resumable, download, list_revisions) parametreleriyle ver; hepsinin authentication ve HTTPS gerektirdiğini belirt.",
+    "Sync conflict stratejisini (ilk işlenen kazanır, diğerine iki kopya + merge/override) mutlaka anlat.",
+    "Block server'ları, 4MB blokları, hash'leri, delta sync ve compression'ı bant tasarrufunun ana kaldıraçları olarak vurgula.",
+    "Strong consistency gereksinimini ve bunun için cache invalidation + ilişkisel DB (ACID) seçimini gerekçelendir.",
+    "Upload akışında iki paralel kolu ve pending → uploaded durum geçişini; download akışında önce metadata sonra bloklar sırasını açıkla.",
+    "Notification service için long polling vs WebSocket takasını tartış ve neden long polling seçtiğini (tek yönlü, seyrek) söyle.",
+    "Depolama tasarrufu: dedup, sürüm limiti / değerli sürümler, cold storage.",
+    "Arıza senaryolarını bileşen bazında hazır tut (LB heartbeat, DB master/slave, notification server'ın yavaş yeniden bağlanması, offline queue re-subscribe).",
+    "Toparlamada tasarımın iki akışını (metadata yönetimi ve file sync) ve notification service'in rolünü özetle; mükemmel çözüm olmadığını, şirket kısıtlarına göre tasarlanması gerektiğini söyle.",
+    "Alternatifleri tartış: istemciden doğrudan bulut depolamaya yükleme (hız vs platform başına tekrar eden mantık ve istemci şifreleme riski) ve online/offline mantığını ayrı bir presence service'e taşıma."
+  ],
+  "glossary": [
+    {
+      "term": "Namespace",
+      "tr": "Bir kullanıcının kök dizini; o kullanıcının tüm dosyalarını içerir."
+    },
+    {
+      "term": "Relative path",
+      "tr": "Dosyanın namespace içindeki göreli yolu; namespace ile birleşince dosyayı benzersiz tanımlar."
+    },
+    {
+      "term": "Simple upload",
+      "tr": "Küçük dosyalar için tek istekte yükleme."
+    },
+    {
+      "term": "Resumable upload",
+      "tr": "Büyük dosyalarda kesinti olursa kaldığı yerden devam eden yükleme."
+    },
+    {
+      "term": "Amazon S3",
+      "tr": "Ölçeklenebilir, yüksek erişilebilir nesne depolama servisi."
+    },
+    {
+      "term": "Bucket",
+      "tr": "Nesne depolamada dosya sistemindeki klasöre benzeyen kap."
+    },
+    {
+      "term": "Region",
+      "tr": "Bulut sağlayıcının veri merkezlerinin bulunduğu coğrafi bölge."
+    },
+    {
+      "term": "Same-region / Cross-region replication",
+      "tr": "Verinin aynı bölgede veya farklı bölgelerde kopyalanması."
+    },
+    {
+      "term": "Sharding",
+      "tr": "Veriyi bir anahtara (ör. user_id) göre birden çok sunucuya bölmek."
+    },
+    {
+      "term": "Sync conflict",
+      "tr": "İki kullanıcının aynı dosyayı aynı anda değiştirmesiyle oluşan çakışma."
+    },
+    {
+      "term": "Block server",
+      "tr": "Dosyaları bloklara bölen, sıkıştıran, şifreleyen ve bulut depolamaya yükleyen sunucu."
+    },
+    {
+      "term": "Block-level storage",
+      "tr": "Dosyaları bulutta blok blok saklama teknolojisi."
+    },
+    {
+      "term": "Block hash",
+      "tr": "Bir bloğun içeriğinden üretilen benzersiz değer; aynı hash = aynı blok."
+    },
+    {
+      "term": "Delta sync",
+      "tr": "Dosya değiştiğinde yalnızca değişen blokların senkronize edilmesi."
+    },
+    {
+      "term": "Compression",
+      "tr": "Blokların dosya türüne uygun algoritmayla (metin için gzip, bzip2) sıkıştırılması."
+    },
+    {
+      "term": "Strong consistency",
+      "tr": "Tüm istemcilerin aynı anda aynı veriyi görmesi."
+    },
+    {
+      "term": "Eventual consistency",
+      "tr": "Replikaların bir süre farklı veri tutup zamanla eşitlenmesi."
+    },
+    {
+      "term": "Cache invalidation",
+      "tr": "Veritabanına yazımda ilgili cache girdisinin geçersiz kılınması."
+    },
+    {
+      "term": "ACID",
+      "tr": "Atomicity, Consistency, Isolation, Durability; ilişkisel veritabanlarının işlem garantileri."
+    },
+    {
+      "term": "File_version",
+      "tr": "Dosyanın sürüm geçmişini tutan, satırları salt okunur tablo."
+    },
+    {
+      "term": "push_id",
+      "tr": "Device tablosunda mobil push bildirimleri için kullanılan alan."
+    },
+    {
+      "term": "Upload completion callback",
+      "tr": "Bulut depolamanın yükleme bitince API sunucularına gönderdiği geri çağrı."
+    },
+    {
+      "term": "Notification service",
+      "tr": "Dosya değişikliklerini ilgili istemcilere ileten publisher/subscriber sistemi."
+    },
+    {
+      "term": "Long polling",
+      "tr": "İstemcinin sunucuda bekleyen bir istek tuttuğu, yanıt veya timeout sonrası hemen yenisini açtığı yöntem."
+    },
+    {
+      "term": "WebSocket",
+      "tr": "İstemci ile sunucu arasında kalıcı, çift yönlü bağlantı protokolü."
+    },
+    {
+      "term": "Offline backup queue",
+      "tr": "Çevrimdışı istemcilerin kaçırdığı değişiklikleri saklayan kuyruk."
+    },
+    {
+      "term": "Cold storage",
+      "tr": "Uzun süredir erişilmeyen veriler için çok daha ucuz depolama (ör. S3 Glacier)."
+    },
+    {
+      "term": "De-duplication",
+      "tr": "Aynı hash'e sahip gereksiz blok kopyalarını hesap düzeyinde elemek."
+    },
+    {
+      "term": "Heartbeat",
+      "tr": "Bileşenlerin canlı olduğunu göstermek için periyodik gönderilen sinyal."
+    },
+    {
+      "term": "Presence service",
+      "tr": "Çevrimiçi/çevrimdışı durumunu yöneten, diğer servislerin de kullanabileceği ayrı servis."
+    },
+    {
+      "term": "Metadata cache",
+      "tr": "Sık okunan metadata'nın hızlı erişim için tutulduğu önbellek."
+    }
+  ]
+}
